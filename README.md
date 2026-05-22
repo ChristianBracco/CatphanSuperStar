@@ -1,270 +1,366 @@
-# Catphan QC Analyzer
+# 🚀 CATPHAN QC ANALYZER  
+## *Next-Generation Medical Physics Quality Control Platform*
 
-Applicazione web per l'analisi di Qualità (QC) di phantom Catphan 600 e Catphan 700 da serie CT DICOM.
-
-Sviluppato da **S.C.I. Fisica Sanitaria** — A.O. Ospedale Mauriziano, Torino / A.O.U. San Luigi Gonzaga, Orbassano.
-
----
-
-## Architettura
-
-```
-┌─────────────────────────────────────────────────────────┐
-│                    Frontend (HTML/JS)                     │
-│  index.html + CSS + JS modules (step1-5, charts, ui)    │
-├─────────────────────────────────────────────────────────┤
-│                  Backend (FastAPI/Python)                 │
-│  api.py — REST endpoints, overlay generation            │
-├─────────────────────────────────────────────────────────┤
-│              Moduli di Analisi (Python)                   │
-│  catphan700/ (CTP682, CTP714, CTP515, CTP712)          │
-│  catphan600/ (CTP404, CTP591, CTP528, CTP515, CTP486)  │
-│  shared/ (dicom_loader, phantom_geometry, roi_tools)    │
-└─────────────────────────────────────────────────────────┘
-```
-
-### Stack Tecnologico
-- **Backend**: Python 3.12+, FastAPI, uvicorn, numpy, scipy, scikit-image, matplotlib, pydicom
-- **Frontend**: HTML5, CSS3, JavaScript vanilla (no framework)
-- **Grafici**: SVG inline (charts.js) + matplotlib (overlay PNG)
-- **Report**: HTML statico con CSS print-ready → PDF via browser
+> *“From raw DICOM slices to fully automated QA intelligence.”*
 
 ---
 
-## Struttura Directory
+![banner](https://img.shields.io/badge/Medical%20Physics-Catphan%20600%20%2F%20700-0ea5e9?style=for-the-badge)
+![backend](https://img.shields.io/badge/Backend-FastAPI-059669?style=for-the-badge)
+![frontend](https://img.shields.io/badge/Frontend-Electron%20%2B%20HTML5-7c3aed?style=for-the-badge)
+![status](https://img.shields.io/badge/Status-Experimental-orange?style=for-the-badge)
 
-```
-Catphan6C7C_Analysis/
-├── backend/
-│   └── api.py                 # Server FastAPI — tutti gli endpoint REST
-├── catphan700/
-│   ├── config/offsets_700.json
-│   ├── modules/
-│   │   ├── ctp682.py          # Sensitometria + Geometria + Spessore + PSF/MTF
-│   │   ├── ctp714.py          # Alta Risoluzione (gauge visivo)
-│   │   ├── ctp712.py          # Uniformità (5 ROI + profili + NPS)
-│   │   └── ctp404.py          # Clone CTP682 per compatibilità
-│   └── pipeline700.py         # Orchestratore analisi Catphan 700
-├── catphan600/
-│   ├── config/offsets_600.json
-│   ├── modules/
-│   │   ├── ctp404.py          # Sensitometria + Geometria + Spessore + PSF/MTF
-│   │   ├── ctp591.py          # Slice Thickness (bead ramps) + PSF/MTF
-│   │   ├── ctp528.py          # Alta Risoluzione (MTF gauge)
-│   │   ├── ctp515.py          # Low Contrast (supra-slice)
-│   │   └── ctp486.py          # Uniformità
-│   └── pipeline600.py         # Orchestratore analisi Catphan 600
-├── shared/
-│   ├── dicom_loader.py        # Caricamento serie DICOM
-│   ├── phantom_geometry.py    # Centro phantom, ROI, offset
-│   ├── phantom_detection.py   # Auto-detect modello phantom
-│   ├── assignment_logic.py    # Assegnazione slice → moduli
-│   └── roi_tools.py           # Utilità ROI circolari
-├── frontend/
-│   ├── index.html             # Pagina principale (5 step)
-│   ├── css/
-│   │   ├── style.css          # Stili globali + tema dark/light
-│   │   └── modules.css        # Stili specifici moduli
-│   └── js/
-│       ├── api.js             # Client HTTP per backend
-│       ├── state.js           # Stato applicazione (AppState)
-│       ├── ui.js              # Utilità UI (show/hide, format, icons)
-│       ├── app.js             # Entry point (init, theme, hospital toggle)
-│       ├── step1-load.js      # Step 1: Caricamento DICOM
-│       ├── step2-slices.js    # Step 2: Selezione slice → moduli
-│       ├── step3-info.js      # Step 3: Informazioni controllo QC
-│       ├── step4-analysis.js  # Step 4: Analisi interattiva per modulo
-│       ├── step5-report.js    # Step 5: Report con card e export
-│       └── charts.js          # Libreria grafici SVG inline
-├── catphan700_custom.py       # Generazione report HTML/PDF
-├── attinuationCoef.py         # Coefficienti attenuazione NIST (energia efficace)
-├── sensitometrydata.xlsx      # Dati sensitometria di riferimento
-├── run_server.py              # Avvio server
-├── logo-mauriziano.jpg        # Logo A.O. Mauriziano
-└── logoSanLuigiOrbassano.png  # Logo A.O.U. San Luigi
+---
+
+# 🌌 OVERVIEW
+
+**Catphan QC Analyzer** is a high-performance desktop application designed for advanced **CT Quality Control** workflows using:
+
+- Catphan 600
+- Catphan 700
+
+The platform combines:
+
+✅ Interactive Electron GUI  
+✅ Python scientific backend  
+✅ FastAPI REST architecture  
+✅ Real-time DICOM visualization  
+✅ Interactive ROI editing  
+✅ Automated module detection  
+✅ Advanced physics analysis  
+✅ HTML/PDF report generation
+
+The project is a full migration of legacy Python/Tkinter notebooks into a modern modular architecture while preserving the original scientific algorithms.
+
+---
+
+# ⚛️ ARCHITECTURE
+
+```text
+ ┌────────────────────────────┐
+ │        ELECTRON UI         │
+ │  HTML + CSS + JavaScript   │
+ └────────────┬───────────────┘
+              │ IPC
+ ┌────────────▼───────────────┐
+ │       preload.js API       │
+ │   Secure context bridge    │
+ └────────────┬───────────────┘
+              │ HTTP REST
+ ┌────────────▼───────────────┐
+ │        FASTAPI BACKEND     │
+ │        backend/api.py      │
+ └────────────┬───────────────┘
+              │
+ ┌────────────▼───────────────┐
+ │ Scientific Analysis Engine │
+ │ Catphan600 / Catphan700    │
+ │ Legacy Notebook Algorithms │
+ └────────────────────────────┘
 ```
 
 ---
 
-## Flusso di Lavoro (5 Step)
+# 🧠 CORE PHILOSOPHY
 
-### Step 1 — Caricamento DICOM
-- Seleziona cartella con serie CT del phantom
-- Auto-detect modello (Catphan 600 o 700)
-- Caricamento e ordinamento per SliceLocation
+This project does **NOT** rewrite the physics.
 
-### Step 2 — Selezione Slice
-- Griglia thumbnail con WL/WW regolabile
-- Assegnazione manuale o automatica slice → moduli
-- Codice colore per modulo
+Instead:
 
-### Step 3 — Informazioni Controllo
-- Tipo controllo (Costanza, Annuale, Accettazione)
-- Operatori, Presidio, Sala
-- Metadati DICOM automatici
+✅ Existing validated scientific notebooks are preserved  
+✅ GUI dependencies are removed  
+✅ FastAPI wraps the original analysis pipeline  
+✅ Electron provides the new interactive frontend
 
-### Step 4 — Analisi Interattiva
-Per ogni modulo:
-- Canvas DICOM con overlay ROI interattivo
-- Drag/drop ROI, rotazione, mirror
-- WL/WW presets per modulo
-- Analisi con risultati in tempo reale
-- Grafici SVG (linearità, MTF, NPS, profili, deviazioni)
+This guarantees:
 
-### Step 5 — Report
-- Card riassuntive per modulo con PASS/FAIL
-- Export HTML (report completo con grafici SVG)
-- Export PDF (via stampa browser con CSS ottimizzato)
-- Salvataggio database (JSON fallback)
+- Scientific consistency
+- Faster migration
+- Lower validation risk
+- Easier debugging
+- Maximum reuse of proven code
 
 ---
 
-## Moduli di Analisi
+# 🔬 SUPPORTED MODULES
 
-### CTP682 / CTP404 — Sensitometria e Geometria
+## 🟥 Catphan 600
 
-| Misura | Metodo |
-|--------|--------|
-| **Linearità HU** | Regressione lineare HU misurato vs nominale → R² (PASS se ≥ 0.9) |
-| **Inserti** | ROI circolari su 7-10 materiali, confronto con valori nominali da manuale |
-| **Energia efficace** | Regressione μ_rel vs HU su griglia 40-150 keV (dati NIST) |
-| **Pixel Spacing** | Valore DICOM + verifica geometrica dal raggio phantom |
-| **Spessore di strato** | FWHM dell'envelope dei picchi bead × spaziatura (metodo bead ramp) |
-| **PSF / MTF** | LSF radiale → |FFT| normalizzata per ogni pin (bead/wire) |
-
-**Materiali (Catphan 700):** Air, Lung #7112, PMP, LDPE, Polystyrene, Acrylic, Bone 20%, Delrin, Bone 50%, Teflon
-
-**Materiali (Catphan 600):** Air, PMP, LDPE, Polystyrene, Acrylic, Delrin, Teflon
-
-### CTP591 — Slice Thickness + PSF (solo Catphan 600)
-
-Modulo dedicato con bead ramps e pin PSF. Importa le funzioni di calcolo da CTP404.
-
-- **Bead Ramp 1**: spacing 1.0 mm (coarse)
-- **Bead Ramp 2**: spacing 0.25 mm (fine)
-- **PSF pins**: Bead 0.28mm, Wire 0.05mm, Bead 0.18mm
-
-### CTP714 / CTP528 — Alta Risoluzione
-
-Metodo: esame obiettivo visivo delle mire (gauge 1-15 lp/cm).
-L'operatore dichiara il numero massimo di coppie di linee visibili.
-
-### CTP515 — Low Contrast
-
-| Misura | Metodo |
-|--------|--------|
-| **CNR** | \|HU_obj − HU_bg\| / σ_bg (soglia ≥ 1.0) |
-| **d' (Rose)** | Indice di detezione statistico |
-| **PC (erf)** | Probabilità di risposta corretta |
-| **d50** | Diametro minimo rilevabile (interpolazione curva CD) |
-| **Costante CD** | k = Contrasto × Diametro |
-
-3 livelli di contrasto (1.0%, 0.5%, 0.3%) × 9 diametri (2-15 mm) = 27 target.
-
-### CTP712 / CTP486 — Uniformità
-
-| Misura | Metodo |
-|--------|--------|
-| **Uniformity Index** | (max − min) / 2 delle 5 ROI |
-| **INU** | (max − min) / (max + min + 2000) × 100% |
-| **Deviazioni** | Centro − periferia per ogni ROI |
-| **Noise** | σ media delle 4 ROI periferiche (PASS se < 5 HU) |
-| **Mean CT#** | HU centro vs atteso (12 ± 10 HU) |
-| **NPS** | Noise Power Spectrum radiale (FFT 2D) |
-| **Profili** | Diametrali H/V con UI = (max−min)/2 |
-
-ROI: 5 circolari (centro + top/bottom/left/right a 80mm).
-Profili limitati al raggio interno (≤ 75mm o distanza ROI − 5mm).
+| Module | Description |
+|---|---|
+| CTP404 | Sensitometry / Geometry |
+| CTP591 | Slice Thickness |
+| CTP528 | MTF / Resolution |
+| CTP515 | Low Contrast |
+| CTP486 | Uniformity |
 
 ---
 
-## Backend API — Endpoint Principali
+## 🟦 Catphan 700
 
-| Endpoint | Metodo | Descrizione |
-|----------|--------|-------------|
-| `/health` | GET | Stato server |
-| `/load-dicom` | POST | Carica serie DICOM |
-| `/slices` | GET | Lista slice caricate |
-| `/slice-image/{idx}` | GET | Immagine PNG con windowing |
-| `/assign-slices` | POST | Assegnazione automatica |
-| `/assign-slices-manual` | POST | Assegnazione manuale |
-| `/analyze` | POST | Analisi singolo modulo |
-| `/analyze-all` | POST | Analisi tutti i moduli |
-| `/generate-report` | POST | Genera report HTML |
-| `/save-to-database` | POST | Salva risultati |
-| `/roi-positions/{mod}` | GET | Posizioni ROI per overlay interattivo |
-| `/pixel-value/{mod}` | GET | Valore HU a coordinate |
-| `/measure-roi/{mod}` | GET | Misura ROI circolare |
+| Module | Description |
+|---|---|
+| CTP682 | Sensitometry |
+| CTP714 | MTF / Resolution |
+| CTP515 | Low Contrast |
+| CTP712 | Uniformity |
 
 ---
 
-## Report HTML/PDF
+# 🎨 FRONTEND FEATURES
 
-Il report viene generato come file HTML statico con:
-- Logo ospedale dinamico (Mauriziano / San Luigi)
-- Sezioni: Apparecchiatura, Informazioni controllo, Parametri di analisi
-- Card per modulo con badge PASS/FAIL
-- Grafici SVG inline (linearità, MTF, deviazioni, profili, contrast-detail)
-- Tabelle dati (inserti HU, ROI uniformità, target low contrast)
-- Sezione conclusioni con checkbox normativa D.Lgs 101/2020
-- Immagini DICOM analizzate (griglia 2×2)
+The Electron frontend provides a modern dark-theme medical UI with:
 
-### Stampa PDF
-- CSS `@media print` ottimizzato per A4
-- `print-color-adjust: exact` per colori badge
-- Font Georgia serif per leggibilità
-- Grafici SVG scalabili senza perdita di qualità
+- Interactive thumbnail grid
+- Dynamic WL/WW
+- Large slice preview
+- ROI overlays
+- Drag & drop ROI manipulation
+- PSF / ramp selection
+- Real-time HU measurements
+- Automatic module assignment
+- Step-by-step workflow
+- HTML report viewer
 
 ---
 
-## Configurazione e Avvio
+# 🧬 INTERACTIVE ROI SYSTEM
 
-### Requisiti
+The new widget system replicates the legacy Tkinter experience with modern web technologies.
+
+Example features from the `CTP682` interactive widget:
+
+✅ ROI drag  
+✅ Rotation controls  
+✅ Mirror mode  
+✅ WL/WW sliders  
+✅ Ramp wire selection  
+✅ PSF pin placement  
+✅ Real-time HU tables  
+✅ Overlay rendering
+
+---
+
+# ⚡ BACKEND ENGINE
+
+The backend is implemented using **FastAPI** and exposes a complete REST API for the frontend.
+
+## Available capabilities
+
+### 📂 DICOM
+- Load DICOM series
+- Thumbnail generation
+- WL/WW rendering
+- Metadata extraction
+
+### 🎯 Assignment
+- Automatic slice assignment
+- Manual override
+- Offset-based module localization
+
+### 🔍 Analysis
+- Per-module analysis
+- Overlay generation
+- Result serialization
+- Interactive ROI support
+
+### 📄 Reports
+- HTML reports
+- PDF export
+- QC summaries
+
+---
+
+# 🛰️ ELECTRON MAIN PROCESS
+
+The Electron application automatically:
+
+- Starts the Python backend
+- Opens the BrowserWindow
+- Handles IPC dialogs
+- Manages process cleanup
+
+---
+
+# 🧪 TECHNOLOGY STACK
+
+## FRONTEND
+- Electron
+- Vanilla JavaScript
+- HTML5
+- CSS3
+
+## BACKEND
+- FastAPI
+- Uvicorn
+- NumPy
+- Pydicom
+- Pillow
+- Scientific Python ecosystem
+
+## COMMUNICATION
+- REST API
+- IPC bridge
+- JSON serialization
+
+---
+
+# 🌠 UI STYLE
+
+The interface uses a cinematic dark medical theme inspired by:
+
+- Radiology workstations
+- PACS viewers
+- Scientific dashboards
+- Aerospace telemetry systems
+
+Key visual characteristics:
+
+```text
+• Deep blue backgrounds
+• Neon accent highlights
+• High-contrast readability
+• Large thumbnail workflows
+• Medical-grade layout spacing
+• Animated status feedback
 ```
-pip install fastapi uvicorn numpy scipy scikit-image matplotlib pydicom pillow openpyxl
-```
 
-### Avvio Server
+---
+
+# 🚀 QUICK START
+
+## 1️⃣ Install dependencies
+
 ```bash
-cd Catphan6C7C_Analysis
-uvicorn backend.api:app --port 8700 --reload
+npm install
 ```
 
-### Accesso Frontend
-Aprire `frontend/index.html` nel browser (o servire con un web server).
-Il frontend si connette a `http://127.0.0.1:8700`.
+---
+
+## 2️⃣ Install Python requirements
+
+```bash
+pip install fastapi uvicorn numpy pillow pydicom scipy matplotlib scikit-image
+```
 
 ---
 
-## Costanti e Tolleranze
+## 3️⃣ Start application
 
-| Parametro | Valore | Fonte |
-|-----------|--------|-------|
-| Tolleranza HU | ±40 HU (globale), per-materiale da manuale | IPEM 91 |
-| Scaling | ±1.0 mm | AAPM TG-66 |
-| Spessore | ±1.0 mm (adattiva: ±1.5 per 5-10mm, ±2.0 per >10mm) | ACR |
-| CNR soglia | 1.0 | — |
-| Uniformità | ±5.0 HU | IPEM 91 |
-| Noise | < 5.0 HU (σ periferiche) | IPEM 91 |
-| Mean CT# | 12 ± 10 HU (acrilico) | Catphan Manual |
-| Linearità | R² ≥ 0.9 | — |
-| Raggio ROI uniformità | 10 mm (diametro 20mm) | ACR / IPEM 91 |
-| Distanza ROI periferiche | 80 mm | Catphan 700 Manual |
-| Raggio phantom CTP682 | 75.25 mm | Catphan 700 Manual |
-| Bead spacing R1 | 1.0 mm | Catphan Manual |
-| Bead spacing R2 | 0.25 mm | Catphan Manual |
+```bash
+npm start
+```
+
+Electron will:
+
+✅ Launch the FastAPI backend  
+✅ Open the desktop UI  
+✅ Connect automatically to port `8700`
 
 ---
 
-## Normativa di Riferimento
+# 🧭 PROJECT STRUCTURE
 
-- **D.Lgs 31.07.2020 n.101** — Art. 163 (controlli di qualità)
-- **IPEM Report 91** — Recommended Standards for CT Scanner QA
-- **AAPM TG-66** — Quality Assurance for CT Simulators
-- **ACR CT QC Manual** — American College of Radiology
+```text
+project/
+│
+├── backend/
+│   └── api.py
+│
+├── frontend/
+│   ├── index.html
+│   ├── style.css
+│   ├── app.js
+│   └── widgets/
+│       └── ctp682_widget.js
+│
+├── catphan600/
+├── catphan700/
+├── shared/
+│
+├── preload.js
+├── main.js
+└── package.json
+```
 
 ---
 
-## Autori
+# 🧠 LONG-TERM ROADMAP
 
-- Christian Bracco — S.C.I. Fisica Sanitaria, A.O. Ospedale Mauriziano, Torino
+## Planned Features
+
+### 🔥 Advanced Analysis
+- Fully interactive MTF
+- Automated LCD detection
+- Advanced PSF fitting
+- 3D phantom localization
+
+### 🌍 Platform Expansion
+- Linux support
+- macOS notarization
+- Portable builds
+
+### 📊 Reporting
+- Enterprise PDF engine
+- Batch analysis
+- Historical QC database
+- Trend analysis
+
+### 🤖 AI / ML
+- Intelligent ROI suggestions
+- Auto anomaly detection
+- Predictive QC alerts
+
+---
+
+# 🛡️ DESIGN PRINCIPLES
+
+```text
+✔ Preserve validated scientific logic
+✔ Separate physics from GUI
+✔ Maximum transparency
+✔ Operator override always possible
+✔ Fast iteration
+✔ Modular architecture
+✔ Future-proof backend
+```
+
+---
+
+# 🌌 FINAL VISION
+
+Catphan QC Analyzer aims to become:
+
+> A complete next-generation CT Quality Control ecosystem  
+> combining scientific rigor, interactive visualization,  
+> and modern software engineering.
+
+---
+
+# 👨‍🚀 AUTHOR
+
+**Christian Bracco**  
+Medical Physics Specialist  
+CT / Nuclear Medicine / Advanced QC Systems
+
+---
+
+# ⭐ STATUS
+
+```text
+Current Phase:
+[███████████░░░░░░░] 65%
+
+✔ Backend architecture
+✔ Electron integration
+✔ DICOM loading
+✔ Interactive widgets
+⏳ Full module migration
+⏳ Advanced reporting
+⏳ Final validation
+```
+
+---
+
+# ✨ “The physics already works.  
+The mission now is to build the cockpit.”
