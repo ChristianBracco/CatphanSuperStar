@@ -1,0 +1,264 @@
+/* ═══════════════════════════════════════════════════════════════════════════
+   Module-specific styles for analysis widgets
+   ═══════════════════════════════════════════════════════════════════════════ */
+
+/* ── Sensitometry Table ─────────────────────────────────────────────────── */
+
+.sensitometry-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.sensitometry-table th {
+  background: var(--bg-surface);
+  padding: 6px 8px;
+  text-align: left;
+  font-weight: 600;
+  color: var(--text-secondary);
+  border-bottom: 2px solid var(--border);
+  position: sticky;
+  top: 0;
+}
+
+.sensitometry-table td {
+  padding: 5px 8px;
+  border-bottom: 1px solid rgba(51, 65, 85, 0.4);
+}
+
+.sensitometry-table tr:hover {
+  background: var(--bg-hover);
+}
+
+.sensitometry-table .material-name {
+  font-weight: 500;
+}
+
+.sensitometry-table .hu-value {
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+
+.sensitometry-table .hu-nominal {
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+.sensitometry-table .delta {
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+
+.sensitometry-table .delta.ok { color: var(--accent-green); }
+.sensitometry-table .delta.warn { color: var(--accent-orange); }
+.sensitometry-table .delta.bad { color: var(--accent-red); }
+
+/* ── MTF Chart ──────────────────────────────────────────────────────────── */
+
+.mtf-chart-container {
+  background: var(--bg-surface);
+  border-radius: var(--radius);
+  padding: 12px;
+  border: 1px solid var(--border);
+}
+
+.mtf-chart-container canvas {
+  width: 100%;
+  height: 200px;
+}
+
+.mtf-values {
+  display: flex;
+  gap: 16px;
+  margin-top: 8px;
+  font-size: 12px;
+}
+
+.mtf-values .mtf-item {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.mtf-values .mtf-label {
+  color: var(--text-muted);
+  font-size: 10px;
+  text-transform: uppercase;
+}
+
+.mtf-values .mtf-val {
+  font-family: var(--font-mono);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+/* ── Uniformity ─────────────────────────────────────────────────────────── */
+
+.uniformity-diagram {
+  position: relative;
+  width: 200px;
+  height: 200px;
+  margin: 12px auto;
+}
+
+.uniformity-diagram .roi-dot {
+  position: absolute;
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  font-weight: 600;
+  font-family: var(--font-mono);
+  border: 2px solid var(--accent-blue);
+  background: rgba(59, 130, 246, 0.1);
+}
+
+.uniformity-diagram .roi-center { top: 50%; left: 50%; transform: translate(-50%, -50%); }
+.uniformity-diagram .roi-top { top: 10px; left: 50%; transform: translateX(-50%); }
+.uniformity-diagram .roi-bottom { bottom: 10px; left: 50%; transform: translateX(-50%); }
+.uniformity-diagram .roi-left { top: 50%; left: 10px; transform: translateY(-50%); }
+.uniformity-diagram .roi-right { top: 50%; right: 10px; transform: translateY(-50%); }
+
+/* ── Low Contrast ───────────────────────────────────────────────────────── */
+
+.lc-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(100px, 1fr));
+  gap: 6px;
+}
+
+.lc-item {
+  padding: 6px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  text-align: center;
+  font-size: 11px;
+}
+
+.lc-item .lc-name {
+  color: var(--text-muted);
+  margin-bottom: 2px;
+}
+
+.lc-item .lc-cnr {
+  font-family: var(--font-mono);
+  font-weight: 600;
+}
+
+.lc-item.visible { border-color: var(--accent-green); }
+.lc-item.not-visible { border-color: var(--accent-red); opacity: 0.6; }
+
+/* ── Gauge ROI (CTP528/714) ─────────────────────────────────────────────── */
+
+.gauge-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.gauge-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+  font-size: 12px;
+}
+
+.gauge-item .gauge-freq {
+  font-family: var(--font-mono);
+  font-weight: 600;
+  min-width: 60px;
+}
+
+.gauge-item .gauge-mod {
+  font-family: var(--font-mono);
+  flex: 1;
+}
+
+.gauge-item .gauge-bar {
+  flex: 2;
+  height: 6px;
+  background: var(--border);
+  border-radius: 3px;
+  overflow: hidden;
+}
+
+.gauge-item .gauge-bar-fill {
+  height: 100%;
+  background: var(--accent-cyan);
+  border-radius: 3px;
+  transition: width 0.3s ease;
+}
+
+/* ── Overlay canvas interaction ─────────────────────────────────────────── */
+
+.canvas-overlay {
+  position: relative;
+}
+
+.canvas-overlay canvas {
+  cursor: crosshair;
+}
+
+.canvas-tooltip {
+  position: absolute;
+  padding: 4px 8px;
+  background: rgba(15, 23, 42, 0.9);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  font-size: 11px;
+  color: var(--text-primary);
+  pointer-events: none;
+  white-space: nowrap;
+  z-index: 10;
+}
+
+/* ── Analysis running state ─────────────────────────────────────────────── */
+
+.analyzing-overlay {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+  padding: 40px;
+  color: var(--text-secondary);
+}
+
+.analyzing-overlay .spinner {
+  width: 32px;
+  height: 32px;
+}
+
+/* ── Pass/Fail summary badges ───────────────────────────────────────────── */
+
+.summary-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+  margin-bottom: 4px;
+}
+
+.summary-row .summary-label {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.summary-row .summary-value {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.summary-row.pass { border-left: 3px solid var(--accent-green); }
+.summary-row.fail { border-left: 3px solid var(--accent-red); }
+.summary-row.info { border-left: 3px solid var(--accent-blue); }

@@ -1,0 +1,22 @@
+{
+  "tolerance_mm": 2.5,
+  "module_order": ["ctp682", "ctp714", "ctp515", "ctp712"],
+  "module_offsets_mm": {
+    "ctp682":   0,
+    "ctp714":  40,
+    "ctp515":  80,
+    "ctp712": 160
+  },
+  "module_labels": {
+    "ctp682": "CTP682 — Sensitometria & Geometria",
+    "ctp714": "CTP714 — Risoluzione",
+    "ctp515": "CTP515 — Low Contrast",
+    "ctp712": "CTP712 — Uniformità"
+  },
+  "module_colors": {
+    "ctp682": "#ff6b6b",
+    "ctp714": "#4ecdc4",
+    "ctp515": "#ffe66d",
+    "ctp712": "#95e1d3"
+  }
+}

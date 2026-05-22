@@ -1,0 +1,230 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta http-equiv="Content-Security-Policy"
+        content="default-src 'self'; connect-src http://127.0.0.1:8700 http://127.0.0.1:3700; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'" />
+  <title>Catphan QC Analyzer</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+
+  <!-- ═══════════════════════════════════════════════════════════════════════
+       HEADER / TOOLBAR
+  ═══════════════════════════════════════════════════════════════════════ -->
+  <header id="toolbar">
+    <div class="toolbar-left">
+      <span class="app-title">Catphan QC Analyzer</span>
+      <span id="api-status" class="badge badge-warn">API…</span>
+    </div>
+
+    <div class="toolbar-center" id="step-indicator">
+      <span class="step" data-step="1">1 · Carica</span>
+      <span class="step-sep">›</span>
+      <span class="step" data-step="2">2 · Slice</span>
+      <span class="step-sep">›</span>
+      <span class="step" data-step="3">3 · Info</span>
+      <span class="step-sep">›</span>
+      <span class="step" data-step="4">4 · Analisi</span>
+      <span class="step-sep">›</span>
+      <span class="step" data-step="5">5 · Report</span>
+    </div>
+
+    <div class="toolbar-right">
+      <span id="phantom-badge" class="badge badge-blue">—</span>
+    </div>
+  </header>
+
+  <!-- ═══════════════════════════════════════════════════════════════════════
+       MAIN CONTENT AREA — one panel per step
+  ═══════════════════════════════════════════════════════════════════════ -->
+  <main id="main-content">
+
+    <!-- ── STEP 1: Load DICOM ─────────────────────────────────────────── -->
+    <section id="step-1" class="step-panel active">
+      <div class="welcome-card">
+        <h1>👋 Benvenuto in Catphan QC Analyzer</h1>
+        <p class="subtitle">Seleziona le cartelle e il modello phantom per iniziare.</p>
+
+        <div class="form-grid">
+          <!-- Input dir -->
+          <label>Cartella DICOM (input)</label>
+          <div class="path-row">
+            <span id="lbl-input" class="path-label">Nessuna cartella selezionata</span>
+            <button id="btn-pick-input" class="btn btn-secondary">📁 Sfoglia</button>
+          </div>
+
+          <!-- Output dir -->
+          <label>Cartella output (report)</label>
+          <div class="path-row">
+            <span id="lbl-output" class="path-label">Nessuna cartella selezionata</span>
+            <button id="btn-pick-output" class="btn btn-secondary">💾 Sfoglia</button>
+          </div>
+
+          <!-- Phantom model -->
+          <label>Modello Catphan</label>
+          <div class="radio-row">
+            <label class="radio-label">
+              <input type="radio" name="phantom" value="Catphan 700" checked />
+              <span>Catphan 700</span>
+            </label>
+            <label class="radio-label">
+              <input type="radio" name="phantom" value="Catphan 600" />
+              <span>Catphan 600</span>
+            </label>
+          </div>
+        </div>
+
+        <button id="btn-load-dicom" class="btn btn-primary btn-large" disabled>
+          ▶ Carica DICOM
+        </button>
+
+        <div id="load-progress" class="progress-area hidden">
+          <div class="spinner"></div>
+          <span id="load-msg">Caricamento in corso…</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- ── STEP 2: Slice Selector ─────────────────────────────────────── -->
+    <section id="step-2" class="step-panel">
+      <div class="panel-header">
+        <h2 id="slice-title">Selezione Slice Moduli</h2>
+        <div class="panel-actions">
+          <span id="dicom-meta-summary" class="meta-summary"></span>
+          <button id="btn-confirm-slices" class="btn btn-primary" disabled>
+            Conferma Selezione ›
+          </button>
+        </div>
+      </div>
+
+      <!-- Module assignment legend -->
+      <div id="module-legend" class="module-legend"></div>
+
+      <!-- WL/WW controls -->
+      <div class="wlww-bar">
+        <label>WL <input type="number" id="wl-input" value="700" step="50" /></label>
+        <label>WW <input type="number" id="ww-input" value="1500" step="100" /></label>
+        <div class="preset-btns">
+          <button class="btn btn-sm preset-btn" data-wl="40"   data-ww="400"  title="Soft tissue">Soft</button>
+          <button class="btn btn-sm preset-btn" data-wl="400"  data-ww="1800" title="Bone">Bone</button>
+          <button class="btn btn-sm preset-btn active" data-wl="700"  data-ww="1500" title="Catphan default">CT</button>
+          <button class="btn btn-sm preset-btn" data-wl="-600" data-ww="1600" title="Lung">Lung</button>
+          <button class="btn btn-sm preset-btn" data-wl="50"   data-ww="100"  title="Brain">Brain</button>
+        </div>
+        <button id="btn-refresh-thumbs" class="btn btn-sm">↺ Applica</button>
+        <button id="btn-reset-modules" class="btn btn-sm btn-secondary" title="Resetta la selezione di tutti i moduli">↻ Reset Moduli</button>
+        <div class="size-btns">
+          <button class="btn btn-sm size-btn" data-size="S" title="Small">S</button>
+          <button class="btn btn-sm size-btn active" data-size="M" title="Medium">M</button>
+          <button class="btn btn-sm size-btn" data-size="L" title="Large">L</button>
+          <button class="btn btn-sm size-btn" data-size="XL" title="Extra large">XL</button>
+        </div>
+        <span class="hint" id="wlww-hint">Clicca una thumbnail per assegnare il modulo corrente</span>
+      </div>
+
+      <!-- Slice grid -->
+      <div id="slice-grid" class="slice-grid"></div>
+    </section>
+
+    <!-- ── STEP 3: QC Info Form ───────────────────────────────────────── -->
+    <section id="step-3" class="step-panel">
+      <div class="panel-header">
+        <h2>📋 Informazioni Controllo QC</h2>
+        <button id="btn-confirm-info" class="btn btn-primary">
+          Avvia Analisi ›
+        </button>
+      </div>
+
+      <div class="info-form">
+        <div class="form-grid two-col">
+          <label>Data controllo</label>
+          <input type="date" id="info-data" />
+
+          <label>Tipo controllo</label>
+          <div class="radio-row">
+            <label class="radio-label">
+              <input type="radio" name="tipo" value="Costanza" checked />
+              <span>Costanza</span>
+            </label>
+            <label class="radio-label">
+              <input type="radio" name="tipo" value="Annuale (stato)" />
+              <span>Annuale (stato)</span>
+            </label>
+          </div>
+
+          <label>Presidio</label>
+          <input type="text" id="info-presidio" placeholder="es. Ospedale Mauriziano" />
+
+          <label>Sala</label>
+          <input type="text" id="info-sala" placeholder="es. TC1" />
+
+          <label>Operatori</label>
+          <input type="text" id="info-operatori" placeholder="es. C. Bracco" />
+
+          <label>Note (opzionale)</label>
+          <textarea id="info-note" rows="3" placeholder="Note aggiuntive…"></textarea>
+        </div>
+
+        <!-- DICOM metadata summary -->
+        <div id="dicom-meta-card" class="meta-card hidden">
+          <h3>Metadati DICOM</h3>
+          <div id="dicom-meta-grid" class="meta-grid"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ── STEP 4: Analysis Tabs ──────────────────────────────────────── -->
+    <section id="step-4" class="step-panel">
+      <div class="panel-header">
+        <h2 id="analysis-title">Analisi in corso…</h2>
+        <div class="panel-actions">
+          <div id="analysis-progress-bar" class="progress-bar-wrap hidden">
+            <div id="analysis-progress-fill" class="progress-bar-fill"></div>
+          </div>
+          <button id="btn-go-report" class="btn btn-primary hidden">
+            Vai al Report ›
+          </button>
+        </div>
+      </div>
+
+      <!-- Module tabs -->
+      <div id="module-tabs" class="tab-bar"></div>
+      <div id="module-tab-content" class="tab-content"></div>
+    </section>
+
+    <!-- ── STEP 5: Report ─────────────────────────────────────────────── -->
+    <section id="step-5" class="step-panel">
+      <div class="panel-header">
+        <h2>✅ Analisi Completata</h2>
+        <div class="panel-actions">
+          <button id="btn-open-report" class="btn btn-primary hidden">
+            📄 Apri Report HTML
+          </button>
+          <button id="btn-new-analysis" class="btn btn-secondary">
+            ↺ Nuova Analisi
+          </button>
+        </div>
+      </div>
+
+      <div id="report-summary" class="report-summary"></div>
+      <div id="report-images" class="report-images"></div>
+    </section>
+
+  </main>
+
+  <!-- ═══════════════════════════════════════════════════════════════════════
+       STATUS BAR
+  ═══════════════════════════════════════════════════════════════════════ -->
+  <footer id="status-bar">
+    <span id="status-msg">Pronto</span>
+    <span class="footer-credit">
+      © S.C.I. Fisica Sanitaria · A.O. Mauriziano · cbracco@mauriziano.it
+    </span>
+  </footer>
+
+  <script src="ctp682_widget.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,14 @@
+{
+  "name": "catphan-qc-analyzer",
+  "version": "1.0.0",
+  "description": "Catphan QC Analyzer — Electron desktop app",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "dev": "electron . --dev"
+  },
+  "dependencies": {
+    "electron": "^30.0.0"
+  },
+  "devDependencies": {}
+}

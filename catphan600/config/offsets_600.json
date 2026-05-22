@@ -1,0 +1,25 @@
+{
+  "tolerance_mm": 2.5,
+  "module_order": ["ctp404", "ctp591", "ctp528", "ctp515", "ctp486"],
+  "module_offsets_mm": {
+    "ctp404":   0,
+    "ctp591":  32.5,
+    "ctp528":  70,
+    "ctp515": 110,
+    "ctp486": 160
+  },
+  "module_labels": {
+    "ctp404": "CTP404 — Sensitometria & Geometria",
+    "ctp591": "CTP591 — Slice Thickness (beads) & PSF",
+    "ctp528": "CTP528 — Alta Risoluzione (MTF gauge)",
+    "ctp515": "CTP515 — Low Contrast",
+    "ctp486": "CTP486 — Uniformità"
+  },
+  "module_colors": {
+    "ctp404": "#ff6b6b",
+    "ctp591": "#4ecdc4",
+    "ctp528": "#ffa726",
+    "ctp515": "#ffe66d",
+    "ctp486": "#95e1d3"
+  }
+}

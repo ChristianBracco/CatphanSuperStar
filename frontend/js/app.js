@@ -1,0 +1,108 @@
+/**
+ * app.js — Main application entry point
+ *
+ * Initializes all steps and checks API health.
+ */
+"use strict";
+
+(async function main() {
+  // Initialize all step controllers
+  Step1.init();
+  Step2.init();
+  Step3.init();
+  Step4.init();
+  Step5.init();
+
+  // Theme toggle
+  const themeBtn = document.getElementById("btn-theme-toggle");
+  let darkMode = localStorage.getItem("catphan_theme") !== "light";
+  applyTheme(darkMode);
+  themeBtn?.addEventListener("click", () => {
+    darkMode = !darkMode;
+    applyTheme(darkMode);
+    localStorage.setItem("catphan_theme", darkMode ? "dark" : "light");
+  });
+
+  function applyTheme(dark) {
+    if (dark) {
+      document.body.classList.remove("theme-light");
+      themeBtn.textContent = "🌙";
+    } else {
+      document.body.classList.add("theme-light");
+      themeBtn.textContent = "☀️";
+    }
+  }
+
+  // Hospital toggle (Mauriziano / San Luigi)
+  const hospBtn = document.getElementById("btn-hospital-toggle");
+  let hospital = localStorage.getItem("catphan_hospital") || "mauriziano";
+  updateHospitalBtn(hospital);
+  hospBtn?.addEventListener("click", () => {
+    hospital = (hospital === "mauriziano") ? "sanluigi" : "mauriziano";
+    localStorage.setItem("catphan_hospital", hospital);
+    updateHospitalBtn(hospital);
+  });
+
+  function updateHospitalBtn(h) {
+    if (!hospBtn) return;
+    if (h === "sanluigi") {
+      hospBtn.textContent = "🏥 San Luigi";
+      hospBtn.title = "A.O.U. San Luigi Gonzaga · Orbassano";
+    } else {
+      hospBtn.textContent = "🏥 Mauriziano";
+      hospBtn.title = "A.O. Ospedale Mauriziano · Torino";
+    }
+    // Store in AppState for report generation
+    AppState.hospital = h;
+  }
+
+  // Step navigation via toolbar buttons
+  document.querySelectorAll(".step-btn").forEach(btn => {
+    btn.addEventListener("click", () => {
+      const step = parseInt(btn.dataset.step);
+      // Only allow navigating to completed steps or current
+      if (step <= AppState.currentStep) {
+        UI.showStep(step);
+      }
+    });
+  });
+
+  // Check API health
+  await checkApiHealth();
+
+  // If running in Electron, listen for config
+  if (window.electronAPI && window.electronAPI.onAppConfig) {
+    window.electronAPI.onAppConfig((data) => {
+      if (data.apiPort) {
+        API.baseUrl = `http://127.0.0.1:${data.apiPort}`;
+      }
+      if (data.config && data.config.last_input_dir) {
+        document.getElementById("input-dir").value = data.config.last_input_dir;
+      }
+    });
+  }
+
+  UI.setStatus("Pronto");
+})();
+
+async function checkApiHealth() {
+  try {
+    await API.health();
+    UI.setApiStatus(true);
+    return true;
+  } catch (e) {
+    UI.setApiStatus(false);
+    UI.setStatus("⚠ Backend API non raggiungibile. Avvia: uvicorn backend.api:app --port 8700");
+    return false;
+  }
+}
+
+// Periodic health check
+setInterval(async () => {
+  try {
+    await API.health();
+    UI.setApiStatus(true);
+  } catch {
+    UI.setApiStatus(false);
+  }
+}, 15000);
