@@ -26,26 +26,60 @@ const Step2 = {
     // Refresh thumbnails
     document.getElementById("btn-refresh-thumbs").addEventListener("click", () => this.refreshThumbnails());
 
-    // WL/WW inputs
-    document.getElementById("wl-val").addEventListener("change", (e) => {
-      AppState.wl = parseFloat(e.target.value);
-    });
-    document.getElementById("ww-val").addEventListener("change", (e) => {
-      AppState.ww = parseFloat(e.target.value);
-    });
+
+// =====================================
+// WL / WW LIVE UPDATE
+// =====================================
+
+	const wlInput =
+		document.getElementById("wl-val");
+
+	const wwInput =
+		document.getElementById("ww-val");
+
+	function updateWLWW() {
+
+		AppState.wl =
+			Number(wlInput.value);
+
+		AppState.ww =
+			Number(wwInput.value);
+
+		console.log(
+			"UPDATED WL/WW",
+			AppState.wl,
+			AppState.ww
+		);
+	}
+
+	wlInput.addEventListener(
+		"input",
+		updateWLWW
+	);
+
+	wwInput.addEventListener(
+		"input",
+		updateWLWW
+	);
+
+	// init
+	updateWLWW();
 
     // Preset buttons
     document.querySelectorAll(".preset-btn").forEach(btn => {
-      btn.addEventListener("click", () => {
+      btn.addEventListener("click",async () => {
         document.querySelectorAll(".preset-btn").forEach(b => b.classList.remove("active"));
         btn.classList.add("active");
         const wl = parseFloat(btn.dataset.wl);
         const ww = parseFloat(btn.dataset.ww);
         document.getElementById("wl-val").value = wl;
         document.getElementById("ww-val").value = ww;
-        AppState.wl = wl;
-        AppState.ww = ww;
-        this.refreshThumbnails();
+		wlInput.value = wl;
+		wwInput.value = ww;
+
+		updateWLWW();
+
+		await this.refreshThumbnails();
       });
     });
 
@@ -113,17 +147,63 @@ const Step2 = {
     }
   },
 
-  async refreshThumbnails() {
-    UI.setStatus("Generazione thumbnail…");
+async refreshThumbnails() {
+
+    UI.setStatus(
+        `Thumbnail WL=${AppState.wl} WW=${AppState.ww}`
+    );
+
     try {
-      const resp = await API.getThumbnails(AppState.wl, AppState.ww, 128);
-      AppState.thumbnails = resp.thumbnails;
-      this.renderGrid();
-      UI.setStatus(`${AppState.thumbnails.length} thumbnail generate`);
+
+        console.log(
+            "REQUEST THUMBNAILS",
+            {
+                wl: AppState.wl,
+                ww: AppState.ww
+            }
+        );
+
+        // force refresh cache-busting
+        const resp =
+            await API.getThumbnails(
+                AppState.wl,
+                AppState.ww,
+                128,
+                Date.now()
+            );
+
+        console.log(
+            "THUMBNAILS RECEIVED",
+            resp
+        );
+
+        AppState.thumbnails =
+            [...resp.thumbnails];
+
+        // clear grid completely
+        const grid =
+            document.getElementById(
+                "slice-grid"
+            );
+
+        grid.innerHTML = "";
+
+        // hard redraw
+        this.renderGrid();
+
+        UI.setStatus(
+            `${AppState.thumbnails.length} thumbnail generate`
+        );
+
     } catch (err) {
-      UI.setStatus(`Errore thumbnail: ${err.message}`);
+
+        console.error(err);
+
+        UI.setStatus(
+            `Errore thumbnail: ${err.message}`
+        );
     }
-  },
+},
 
   renderGrid() {
     const grid = document.getElementById("slice-grid");

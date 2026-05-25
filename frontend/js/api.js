@@ -51,13 +51,35 @@ const API = {
     return this.get("/slices");
   },
 
-  getSliceImage(idx, wl = 40, ww = 400, size = 0) {
-    return this.get(`/slice-image/${idx}?wl=${wl}&ww=${ww}&size=${size}`);
-  },
+	getSliceImage(idx, wl = null, ww = null, size = 0) {
 
-  getThumbnails(wl = 40, ww = 400, size = 128) {
-    return this.get(`/slice-thumbnails?wl=${wl}&ww=${ww}&size=${size}`);
-  },
+	  let url = `/slice-image/${idx}?size=${size}`;
+
+	  if (wl !== null && wl !== undefined) {
+		url += `&wl=${wl}`;
+	  }
+
+	  if (ww !== null && ww !== undefined) {
+		url += `&ww=${ww}`;
+	  }
+
+	  return this.get(url);
+	},
+
+	getThumbnails(wl = null, ww = null, size = 128) {
+
+	  let url = `/slice-thumbnails?size=${size}`;
+
+	  if (wl !== null && wl !== undefined) {
+		url += `&wl=${wl}`;
+	  }
+
+	  if (ww !== null && ww !== undefined) {
+		url += `&ww=${ww}`;
+	  }
+
+	  return this.get(url);
+	},
 
   assignSlices(referenceIdx = 0, phantomModel = null) {
     return this.post("/assign-slices", {
@@ -90,9 +112,26 @@ const API = {
     return this.get("/dicom-meta");
   },
 
-  previewRoi(module, wl = 40, ww = 400) {
-    return this.get(`/preview-roi/${module}?wl=${wl}&ww=${ww}`);
-  },
+previewRoi(module, wl = null, ww = null) {
+
+  let url = `/preview-roi/${module}`;
+
+  const params = [];
+
+  if (wl !== null && wl !== undefined) {
+    params.push(`wl=${wl}`);
+  }
+
+  if (ww !== null && ww !== undefined) {
+    params.push(`ww=${ww}`);
+  }
+
+  if (params.length > 0) {
+    url += `?${params.join("&")}`;
+  }
+
+  return this.get(url);
+},
 
   generateReport(outputDir = null, excludedModules = [], maxVisibleLpCm = null, hospital = null, paramOverrides = null) {
     return this.post("/generate-report", {

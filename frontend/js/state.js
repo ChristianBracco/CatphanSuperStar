@@ -24,8 +24,8 @@ const AppState = {
   activeModule: null,    // currently selected module for assignment
 
   // WL/WW
-  wl: 40,
-  ww: 400,
+  wl: null,
+  ww: null,
 
   // Analysis results
   results: {},           // { module: { results, overlay_image } }
