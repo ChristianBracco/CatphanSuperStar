@@ -188,22 +188,99 @@ class WlWwParams(BaseModel):
 # UTILITY
 # ==============================================================================
 
-def _slice_to_base64(arr: np.ndarray, wl: float = 40.0, ww: float = 400.0,
-                     size: int = 0) -> str:
-    """Converte array 2D in immagine PNG base64 con windowing."""
+def _slice_to_base64(
+    arr: np.ndarray,
+    wl: float | None = None,
+    ww: float | None = None,
+    size: int = 0
+) -> str:
+
     from PIL import Image
+
+    arr = arr.astype(np.float32)
+
+    # ==========================================
+    # AUTO WINDOWING ROBUSTO
+    # ==========================================
+
+    if wl is None or ww is None or ww <= 1:
+
+        finite = arr[np.isfinite(arr)]
+
+        if finite.size == 0:
+            finite = arr.flatten()
+
+        p2 = np.percentile(finite, 2)
+        p98 = np.percentile(finite, 98)
+
+        if abs(p98 - p2) < 1:
+            p2 = np.min(finite)
+            p98 = np.max(finite)
+
+        wl = (p98 + p2) / 2.0
+        ww = (p98 - p2)
+
+    # ==========================================
+    # WINDOWING
+    # ==========================================
 
     lo = wl - ww / 2.0
     hi = wl + ww / 2.0
-    img = np.clip((arr - lo) / (hi - lo) * 255.0, 0, 255).astype(np.uint8)
+
+    den = max(hi - lo, 1e-6)
+
+    img = np.clip(
+        (arr - lo) / den * 255.0,
+        0,
+        255
+    ).astype(np.uint8)
+    
+    # ==========================================
+    # CLAHE SOLO IN AUTO-WINDOWING
+    # ==========================================
+
+    if wl is None or ww is None:
+
+        try:
+
+            import cv2
+
+            clahe = cv2.createCLAHE(
+                clipLimit=1.2,
+                tileGridSize=(8,8)
+            )
+
+            img = clahe.apply(img)
+
+        except Exception:
+            pass
+
+
+    # ==========================================
+    # PIL
+    # ==========================================
 
     pil_img = Image.fromarray(img, mode="L")
+
     if size > 0 and size != img.shape[0]:
-        pil_img = pil_img.resize((size, size), Image.LANCZOS)
+
+        pil_img = pil_img.resize(
+            (size, size),
+            Image.LANCZOS
+        )
 
     buf = io.BytesIO()
-    pil_img.save(buf, format="PNG", optimize=True)
-    return base64.b64encode(buf.getvalue()).decode("ascii")
+
+    pil_img.save(
+        buf,
+        format="PNG",
+        optimize=True
+    )
+
+    return base64.b64encode(
+        buf.getvalue()
+    ).decode("ascii")
+
 
 
 def _slice_summary(sl: DicomSlice, idx: int) -> dict:
@@ -461,8 +538,8 @@ async def get_slices():
 
 @app.get("/slice-image/{idx}")
 async def get_slice_image(idx: int,
-                          wl: float = Query(40.0),
-                          ww: float = Query(400.0),
+                          wl: float | None = Query(None),
+                          ww: float | None = Query(None),
                           size: int = Query(0)):
     """Ritorna immagine PNG base64 di una slice con windowing."""
     if not state.slices or idx < 0 or idx >= len(state.slices):
@@ -474,8 +551,8 @@ async def get_slice_image(idx: int,
 
 
 @app.get("/slice-thumbnails")
-async def get_thumbnails(wl: float = Query(40.0),
-                         ww: float = Query(400.0),
+async def get_thumbnails(wl: float | None = Query(None),
+                         ww: float | None = Query(None),
                          size: int = Query(128)):
     """Ritorna tutte le thumbnail in un'unica risposta."""
     if not state.slices:
@@ -734,8 +811,8 @@ async def get_module_config(phantom_model: str):
 
 @app.get("/preview-roi/{module}")
 async def preview_roi(module: str,
-                      wl: float = Query(40.0),
-                      ww: float = Query(400.0)):
+                      wl: float | None = Query(None),
+                      ww: float | None = Query(None)):
     """
     Genera un'immagine preview con le ROI attese disegnate PRIMA dell'analisi.
     Utile per uniformità e low contrast dove l'utente deve vedere dove cadranno le ROI.
@@ -758,13 +835,58 @@ async def preview_roi(module: str,
     fig, ax = plt.subplots(1, 1, figsize=(w/dpi, h/dpi), dpi=dpi,
                            facecolor="#0f172a")
     ax.set_facecolor("#0f172a")
-    ax.imshow(arr, cmap="gray", vmin=wl - ww/2, vmax=wl + ww/2,
-              extent=[0, w, h, 0], origin="upper")
+    # ==========================================
+    # AUTO WINDOWING ROBUSTO
+    # ==========================================
+
+    if wl is None or ww is None or ww <= 1:
+
+        finite = arr[np.isfinite(arr)]
+
+        if finite.size == 0:
+            finite = arr.flatten()
+
+        # ==========================================
+        # ROBUST PERCENTILE WINDOWING
+        # ==========================================
+
+        p2 = np.percentile(finite, 2)
+        p98 = np.percentile(finite, 98)
+
+        # fallback sicurezza
+        if abs(p98 - p2) < 1:
+
+            p2 = np.min(finite)
+            p98 = np.max(finite)
+
+        wl = (p98 + p2) / 2.0
+        ww = (p98 - p2)
+
+    vmin = wl - ww / 2.0
+    vmax = wl + ww / 2.0    
+
+    ax.imshow(
+        arr,
+        cmap="gray",
+        vmin=vmin,
+        vmax=vmax,
+        interpolation="nearest",
+        extent=[0, w, h, 0],
+        origin="upper"
+    )
+
     ax.set_xlim(0, w)
     ax.set_ylim(h, 0)
     ax.axis("off")
-    ax.set_position([0, 0, 1, 1])  # Fill entire figure
-    stroke = [pe.withStroke(linewidth=3, foreground="black")]
+
+    ax.set_position([0, 0, 1, 1])
+
+    stroke = [
+        pe.withStroke(
+            linewidth=3,
+            foreground="black"
+        )
+    ]
 
     try:
         from shared.phantom_geometry import find_phantom_center, find_phantom_center_large
@@ -1055,7 +1177,7 @@ def _detect_all_inserts_by_hu(arr: np.ndarray, cr: int, cc: int, ps: float,
     h, w = arr.shape
 
     # Only works with HU scale
-    if float(arr.min()) > -100:
+    if np.std(arr) < 5:
         return []
 
     # Get the insert distance from INSERT_POSITIONS (use average)
@@ -1090,7 +1212,7 @@ def _detect_all_inserts_by_hu(arr: np.ndarray, cr: int, cc: int, ps: float,
             teflon_angle = ang_deg
 
     # Verify we found real inserts (not just background noise)
-    if best_min_hu > -500 or best_max_hu < 500:
+    if best_min_hu > -300 or best_max_hu < 300:
         logger.warning("Could not find Air (%.0f) or Teflon (%.0f) on insert circle",
                        best_min_hu, best_max_hu)
         return []
@@ -1205,7 +1327,7 @@ def _detect_inserts_hough(arr: np.ndarray, cr: int, cc: int, ps: float,
     h, w = arr.shape
 
     # Only works with HU scale
-    if arr.min() > -100:
+    if np.std(arr) < 5:
         return []
 
     # 1. Define annular region where inserts live (35-70mm from center)
@@ -1796,8 +1918,41 @@ def _generate_overlay_image(module: str, sl: DicomSlice, result) -> str:
     else:
         wl, ww = 40, 400
 
-    ax.imshow(arr, cmap="gray", vmin=wl - ww/2, vmax=wl + ww/2,
-              extent=[0, w, h, 0], origin="upper")
+    # ==========================================
+    # AUTO WINDOWING ROBUSTO
+    # ==========================================
+
+    if wl is None or ww is None or ww <= 1:
+
+        finite = arr[np.isfinite(arr)]
+
+        if finite.size == 0:
+            finite = arr.flatten()
+
+        p1 = np.percentile(finite, 1)
+        p99 = np.percentile(finite, 99)
+
+        # fallback sicurezza
+        if abs(p99 - p1) < 1:
+            p1 = np.min(finite)
+            p99 = np.max(finite)
+
+        wl = (p99 + p1) / 2.0
+        ww = (p99 - p1)
+
+    vmin = wl - ww / 2.0
+    vmax = wl + ww / 2.0
+
+    ax.imshow(
+        arr,
+        cmap="gray",
+        vmin=vmin,
+        vmax=vmax,
+        interpolation="nearest",
+        extent=[0, w, h, 0],
+        origin="upper"
+    )
+
     ax.set_xlim(0, w)
     ax.set_ylim(h, 0)
     ax.axis("off")
