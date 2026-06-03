@@ -80,7 +80,7 @@ PROJECT_ROOT = str(Path(__file__).parent.parent)
 if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
-from shared.dicom_loader import DicomSlice, load_dicom_series, get_series_stats
+from shared.dicom_loader import DicomSlice, load_dicom_series, get_series_stats, discover_series, load_dicom_series_by_files
 from shared.phantom_detection import detect_phantom_model
 from shared.assignment_logic import assign_by_offsets
 
@@ -135,6 +135,36 @@ app.add_middleware(
 # STATE (in-memory per sessione singola)
 # ==============================================================================
 
+from dataclasses import dataclass, asdict as _dc_asdict
+
+
+@dataclass
+class ThicknessEntry:
+    """Singola misura di spessore da serie assiale aggiuntiva."""
+    index: int
+    nominal_mm: float
+    measured_mm: float
+    ramp1_mm: float
+    ramp2_mm: float
+    delta_mm: float
+    tolerance_mm: float
+    passed: bool
+    series_description: str
+    acquisition_datetime: str
+    spacing_r1: float = 1.0
+    spacing_r2: float = 0.25
+
+
+def _thickness_tolerance(nom_mm: float) -> float:
+    """Tolleranza adattiva spessore (AAPM TG-66): ≤5→±1, ≤10→±1.5, >10→±2."""
+    if nom_mm <= 5.0:
+        return 1.0
+    elif nom_mm <= 10.0:
+        return 1.5
+    else:
+        return 2.0
+
+
 class AppState:
     def __init__(self):
         self.reset()
@@ -148,8 +178,14 @@ class AppState:
         self.pipeline = None
         self.results: Dict[str, object] = {}
         self.meta_info: dict = {}
+        # Multi-thickness buffer
+        self.thickness_buffer: List[ThicknessEntry] = []
+        self.additional_series_slices: List[DicomSlice] = []
 
 state = AppState()
+
+# Cache globale per le serie scoperte (NON viene resettata da state.reset())
+_series_file_cache: Dict[str, List[str]] = {}
 
 
 # ==============================================================================
@@ -159,6 +195,7 @@ state = AppState()
 class LoadRequest(BaseModel):
     input_dir: str
     phantom_model: Optional[str] = None  # None = auto-detect
+    series_uid: Optional[str] = None  # None = carica tutto, altrimenti filtra per UID
 
 class AssignRequest(BaseModel):
     reference_idx: int = 0
@@ -182,6 +219,18 @@ class MetaInfoRequest(BaseModel):
 class WlWwParams(BaseModel):
     wl: float = 40.0
     ww: float = 400.0
+
+
+class LoadAdditionalRequest(BaseModel):
+    input_dir: str
+
+
+class AnalyzeAdditionalThicknessRequest(BaseModel):
+    nominal_thickness_mm: float
+    spacing_r1_mm: float = 1.0
+    spacing_r2_mm: float = 0.25
+    ramp1_rect: Optional[List] = None
+    ramp2_rect: Optional[List] = None
 
 
 # ==============================================================================
@@ -492,17 +541,120 @@ async def resolve_folder(name: str = Query("")):
     return {"matches": matches}
 
 
-@app.post("/load-dicom")
-async def load_dicom(req: LoadRequest):
-    """Carica una serie DICOM da directory."""
+@app.post("/scan-series")
+async def scan_series(req: LoadRequest):
+    """
+    Scansiona una cartella e ritorna l'elenco delle serie DICOM trovate.
+    L'utente può poi scegliere quale serie caricare con /load-dicom.
+    Se c'è una sola serie, il frontend può procedere direttamente al load.
+    """
     if not os.path.isdir(req.input_dir):
         raise HTTPException(400, f"Directory non valida: {req.input_dir}")
 
     try:
+        logger.info("=== SCAN-SERIES === dir=%s", req.input_dir)
+        series_list = discover_series(req.input_dir)
+        logger.info("  discover_series returned %d series", len(series_list))
+
+        if not series_list:
+            raise HTTPException(400, "Nessun file DICOM CT trovato nella directory")
+
+        # Ritorna info senza i percorsi file (pesanti)
+        result = []
+        for i, s in enumerate(series_list):
+            logger.info("  [%d] uid=%s  desc='%s'  n=%d  thick=%.1f  files=%d",
+                        i, s["series_uid"][:20], s["series_description"],
+                        s["n_slices"], s["slice_thickness_mm"], len(s["files"]))
+            result.append({
+                "series_uid": s["series_uid"],
+                "series_description": s["series_description"],
+                "n_slices": s["n_slices"],
+                "slice_thickness_mm": s["slice_thickness_mm"],
+                "pixel_spacing_mm": s["pixel_spacing_mm"],
+                "kvp": s["kvp"],
+                "modality": s["modality"],
+                "manufacturer": s["manufacturer"],
+                "model": s["model"],
+                "protocol": s["protocol"],
+                "kernel": s["kernel"],
+                "location_range": s["location_range"],
+            })
+
+        # Cache i file per serie in variabile GLOBALE (sopravvive al reset di state)
+        # E SCRIVI SU DISCO un file JSON temporaneo per sicurezza
+        global _series_file_cache
+        _series_file_cache = {s["series_uid"]: s["files"] for s in series_list}
+
+        # Scrivi il file cache su disco (nella cartella input)
+        import tempfile
+        cache_path = os.path.join(tempfile.gettempdir(), "catphan_series_cache.json")
+        cache_data = {
+            "input_dir": req.input_dir,
+            "series": {s["series_uid"]: s["files"] for s in series_list},
+        }
+        with open(cache_path, "w", encoding="utf-8") as f:
+            _json.dump(cache_data, f, ensure_ascii=False)
+        logger.info("  Cached %d series → %s", len(_series_file_cache), cache_path)
+
+        return {
+            "success": True,
+            "n_series": len(result),
+            "series": result,
+        }
+    except HTTPException:
+        raise
+    except Exception as e:
+        traceback.print_exc()
+        raise HTTPException(500, str(e))
+
+
+@app.post("/load-dicom")
+async def load_dicom(req: LoadRequest):
+    """
+    Carica una serie DICOM da directory.
+    Se series_uid è specificato, carica solo quella serie.
+    Altrimenti carica tutti i DICOM dalla cartella.
+    """
+    if not os.path.isdir(req.input_dir):
+        raise HTTPException(400, f"Directory non valida: {req.input_dir}")
+
+    try:
+        logger.info("=== LOAD-DICOM === dir=%s  series_uid=%s  phantom=%s",
+                    req.input_dir, req.series_uid or "(none)", req.phantom_model or "auto")
+
         state.reset()
         state.input_dir = req.input_dir
-        state.slices = load_dicom_series(req.input_dir)
-        logger.info("Loaded %d slices from %s", len(state.slices), req.input_dir)
+
+        if req.series_uid:
+            # Leggi la lista file dal file cache su disco
+            import tempfile
+            cache_path = os.path.join(tempfile.gettempdir(), "catphan_series_cache.json")
+            files = None
+
+            if os.path.isfile(cache_path):
+                with open(cache_path, "r", encoding="utf-8") as f:
+                    cache_data = _json.load(f)
+                series_map = cache_data.get("series", {})
+                files = series_map.get(req.series_uid)
+                logger.info("  Cache file letto: %d serie, match=%s",
+                            len(series_map), "YES" if files else "NO")
+            else:
+                logger.warning("  Cache file non trovato: %s", cache_path)
+
+            if files:
+                logger.info("  Loading %d files for selected series", len(files))
+                state.slices = load_dicom_series_by_files(files)
+                logger.info("  ✓ Loaded %d slices", len(state.slices))
+            else:
+                logger.error("  Series UID '%s' non trovata nel cache file!", req.series_uid[:40])
+                # Fallback: carica tutto
+                state.slices = load_dicom_series(req.input_dir)
+                logger.info("  Fallback: loaded %d slices (all)", len(state.slices))
+        else:
+            # Nessun UID: carica tutto
+            logger.info("  No series_uid — loading ALL from directory")
+            state.slices = load_dicom_series(req.input_dir)
+            logger.info("  Loaded %d slices (all)", len(state.slices))
 
         # Auto-detect o usa modello fornito
         if req.phantom_model:
@@ -511,6 +663,7 @@ async def load_dicom(req: LoadRequest):
             state.phantom_model = detect_phantom_model(state.slices)
 
         stats = get_series_stats(state.slices)
+        logger.info("  phantom_model=%s  n_slices=%d", state.phantom_model, len(state.slices))
 
         return NumpyJSONResponse({
             "success": True,
@@ -519,6 +672,8 @@ async def load_dicom(req: LoadRequest):
             "stats": stats,
             "slices": [_slice_summary(sl, i) for i, sl in enumerate(state.slices)],
         })
+    except HTTPException:
+        raise
     except Exception as e:
         traceback.print_exc()
         raise HTTPException(500, str(e))
@@ -1758,6 +1913,7 @@ async def generate_report(req: GenerateReportRequest):
             meta_info=_meta,
             excluded_modules=excluded,
             psf_img_path=_psf_img_path,
+            thickness_buffer=state.thickness_buffer or None,
             **extra,
         )
 
@@ -2107,6 +2263,199 @@ def _generate_overlay_image(module: str, sl: DicomSlice, result) -> str:
     plt.close(fig)
     buf.seek(0)
     return base64.b64encode(buf.getvalue()).decode("ascii")
+
+
+# ==============================================================================
+# MULTI-THICKNESS (serie assiali aggiuntive)
+# ==============================================================================
+
+@app.post("/load-additional-series")
+async def load_additional_series(req: LoadAdditionalRequest):
+    """
+    Carica una serie DICOM aggiuntiva per analisi spessore.
+    NON resetta risultati principali né il thickness_buffer.
+    """
+    if not os.path.isdir(req.input_dir):
+        raise HTTPException(400, f"Directory non valida: {req.input_dir}")
+
+    try:
+        additional_slices = load_dicom_series(req.input_dir)
+        if not additional_slices:
+            raise HTTPException(400, "Nessun file DICOM valido trovato nella directory")
+
+        state.additional_series_slices = additional_slices
+        logger.info("Loaded %d additional slices from %s", len(additional_slices), req.input_dir)
+
+        # Estrai spessore nominale e serie description dal primo slice
+        ref = additional_slices[0]
+        nominal = ref.slice_thickness_mm if ref.slice_thickness_mm > 0 else 0.0
+        series_desc = getattr(ref, "series_description", "") or ""
+
+        return {
+            "success": True,
+            "n_slices": len(additional_slices),
+            "nominal_thickness_mm": nominal,
+            "series_description": series_desc,
+        }
+    except HTTPException:
+        raise
+    except Exception as e:
+        traceback.print_exc()
+        raise HTTPException(500, f"Errore caricamento serie aggiuntiva: {e}")
+
+
+@app.post("/analyze-additional-thickness")
+async def analyze_additional_thickness(req: AnalyzeAdditionalThicknessRequest):
+    """
+    Esegue SOLO l'analisi spessore (bead-ramp) sulla serie aggiuntiva caricata.
+    Appende il risultato al thickness_buffer.
+    """
+    if not state.additional_series_slices:
+        raise HTTPException(409, "Nessuna serie aggiuntiva caricata. Usa /load-additional-series prima.")
+
+    try:
+        # Seleziona la slice migliore
+        if len(state.additional_series_slices) == 1:
+            sl = state.additional_series_slices[0]
+        else:
+            # Usa la slice con il miglior centro phantom rilevato
+            from shared.phantom_geometry import find_phantom_center
+            best_sl = state.additional_series_slices[0]
+            best_var = float('inf')
+            for candidate in state.additional_series_slices:
+                try:
+                    center = find_phantom_center(candidate.pixel_array, candidate.pixel_spacing_mm)
+                    # Proxy per qualità: distanza dal centro immagine (più centrato = meglio)
+                    img_center = (candidate.pixel_array.shape[0] / 2, candidate.pixel_array.shape[1] / 2)
+                    dist = math.hypot(center[0] - img_center[0], center[1] - img_center[1])
+                    if dist < best_var:
+                        best_var = dist
+                        best_sl = candidate
+                except Exception:
+                    continue
+            sl = best_sl
+
+        arr = sl.pixel_array
+        ps = sl.pixel_spacing_mm
+        nom = req.nominal_thickness_mm
+
+        # Se non forniti i rect delle rampe, usa l'analisi automatica completa
+        from catphan700.modules.ctp682 import measure_thickness_from_bead_ramps, analyze_ctp682
+
+        ramp1_mm = 0.0
+        ramp2_mm = 0.0
+        measured_mm = 0.0
+
+        if req.ramp1_rect and req.ramp2_rect:
+            # Rettangoli forniti dall'utente
+            r1 = [tuple(p) if isinstance(p, list) else p for p in req.ramp1_rect]
+            r2 = [tuple(p) if isinstance(p, list) else p for p in req.ramp2_rect]
+            bd = measure_thickness_from_bead_ramps(
+                arr, r1, r2, ps,
+                spacing_z_mm=req.spacing_r1_mm,
+                nom_thickness=nom,
+                spacing_z_r2=req.spacing_r2_mm,
+            )
+            ramp1_mm = bd.get("ramp1_thickness", 0.0)
+            ramp2_mm = bd.get("ramp2_thickness", 0.0)
+            # Media delle rampe valide
+            valid = [t for t in [ramp1_mm, ramp2_mm] if t > 0]
+            measured_mm = sum(valid) / len(valid) if valid else 0.0
+        else:
+            # Analisi automatica completa CTP682 — estrai solo lo spessore
+            kwargs = {}
+            if "600" in state.phantom_model:
+                from catphan600.modules.ctp404 import analyze_ctp404
+                result = analyze_ctp404(sl, **kwargs)
+            else:
+                result = analyze_ctp682(sl, **kwargs)
+
+            measured_mm = getattr(result, "meas_thickness_mm", 0.0) or 0.0
+            ramp1_mm = getattr(result, "bead_thickness_r1", 0.0) or 0.0
+            ramp2_mm = getattr(result, "bead_thickness_r2", 0.0) or 0.0
+
+        if measured_mm <= 0:
+            raise HTTPException(422, "Impossibile misurare lo spessore: picchi bead non rilevati sulla serie aggiuntiva")
+
+        # Calcola pass/fail
+        tol = _thickness_tolerance(nom)
+        delta = abs(measured_mm - nom)
+        passed = delta <= tol
+
+        # Metadata
+        series_desc = getattr(sl, "series_description", "") or ""
+        acq_dt = f"{getattr(sl, 'study_date', '')} {getattr(sl, 'study_time', '').split('.')[0]}"
+
+        entry = ThicknessEntry(
+            index=len(state.thickness_buffer),
+            nominal_mm=round(nom, 2),
+            measured_mm=round(measured_mm, 2),
+            ramp1_mm=round(ramp1_mm, 2),
+            ramp2_mm=round(ramp2_mm, 2),
+            delta_mm=round(delta, 2),
+            tolerance_mm=round(tol, 2),
+            passed=bool(passed),
+            series_description=series_desc,
+            acquisition_datetime=acq_dt.strip(),
+            spacing_r1=req.spacing_r1_mm,
+            spacing_r2=req.spacing_r2_mm,
+        )
+        state.thickness_buffer.append(entry)
+        logger.info("Thickness entry added: nom=%.1f meas=%.2f %s",
+                    nom, measured_mm, "PASS" if passed else "FAIL")
+
+        return NumpyJSONResponse({
+            "success": True,
+            "entry": _dc_asdict(entry),
+            "buffer_length": len(state.thickness_buffer),
+        })
+    except HTTPException:
+        raise
+    except Exception as e:
+        traceback.print_exc()
+        raise HTTPException(500, f"Errore analisi spessore: {e}")
+
+
+@app.get("/thickness-buffer")
+async def get_thickness_buffer():
+    """Ritorna il buffer multi-spessore corrente."""
+    entries = [_dc_asdict(e) for e in state.thickness_buffer]
+    global_passed = all(e.passed for e in state.thickness_buffer) if state.thickness_buffer else True
+    return {
+        "entries": entries,
+        "global_passed": global_passed,
+        "count": len(entries),
+    }
+
+
+@app.delete("/thickness-buffer/{index}")
+async def delete_thickness_entry(index: int):
+    """Rimuove una entry dal buffer per indice e ri-indicizza."""
+    if index < 0 or index >= len(state.thickness_buffer):
+        raise HTTPException(404, f"Entry con indice {index} non trovata")
+
+    state.thickness_buffer.pop(index)
+    # Re-index
+    for i, entry in enumerate(state.thickness_buffer):
+        entry.index = i
+
+    return {"success": True, "buffer_length": len(state.thickness_buffer)}
+
+
+@app.get("/additional-series-image/{slice_idx}")
+async def get_additional_series_image(slice_idx: int,
+                                       wl: float | None = Query(None),
+                                       ww: float | None = Query(None),
+                                       size: int = Query(0)):
+    """Ritorna immagine PNG base64 di una slice della serie aggiuntiva."""
+    if not state.additional_series_slices:
+        raise HTTPException(400, "Nessuna serie aggiuntiva caricata")
+    if slice_idx < 0 or slice_idx >= len(state.additional_series_slices):
+        raise HTTPException(400, f"Indice slice non valido: {slice_idx}")
+
+    sl = state.additional_series_slices[slice_idx]
+    b64 = _slice_to_base64(sl.pixel_array, wl, ww, size)
+    return {"idx": slice_idx, "image": b64, "wl": wl, "ww": ww}
 
 
 # ==============================================================================
