@@ -40,11 +40,16 @@ const API = {
     return this.get(`/browse-folder?path=${encodeURIComponent(path)}`);
   },
 
-  loadDicom(inputDir, phantomModel = null) {
+  loadDicom(inputDir, phantomModel = null, seriesUid = null) {
     return this.post("/load-dicom", {
       input_dir: inputDir,
       phantom_model: phantomModel === "auto" ? null : phantomModel,
+      series_uid: seriesUid,
     });
+  },
+
+  scanSeries(inputDir) {
+    return this.post("/scan-series", { input_dir: inputDir });
   },
 
   getSlices() {
@@ -145,6 +150,31 @@ previewRoi(module, wl = null, ww = null) {
 
   saveToDatabase() {
     return this.post("/save-to-database", {});
+  },
+
+  // ── Multi-Thickness endpoints ─────────────────────────────────────────
+
+  loadAdditionalSeries(inputDir) {
+    return this.post("/load-additional-series", { input_dir: inputDir });
+  },
+
+  analyzeAdditionalThickness(params) {
+    return this.post("/analyze-additional-thickness", params);
+  },
+
+  getThicknessBuffer() {
+    return this.get("/thickness-buffer");
+  },
+
+  deleteThicknessEntry(index) {
+    return this.fetch(`/thickness-buffer/${index}`, { method: "DELETE" });
+  },
+
+  getAdditionalSeriesImage(sliceIdx, wl = null, ww = null, size = 0) {
+    let url = `/additional-series-image/${sliceIdx}?size=${size}`;
+    if (wl !== null) url += `&wl=${wl}`;
+    if (ww !== null) url += `&ww=${ww}`;
+    return this.get(url);
   },
 
   getPixelValue(module, row, col) {

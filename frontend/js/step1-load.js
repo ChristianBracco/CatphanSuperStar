@@ -270,11 +270,41 @@ const Step1 = {
 
     // Show progress
     UI.show("load-progress");
-    document.getElementById("load-msg").textContent = "Caricamento DICOM in corso…";
-    UI.setStatus("Caricamento serie DICOM…");
+    document.getElementById("load-msg").textContent = "Scansione cartella DICOM…";
+    UI.setStatus("Scansione serie DICOM…");
 
     try {
-      const resp = await API.loadDicom(inputDir, phantomModel === "auto" ? null : phantomModel);
+      // Step 1: Scan per serie
+      const scanResp = await API.scanSeries(inputDir);
+      let selectedUid = null;
+
+      if (scanResp.n_series > 1) {
+        // Multiple series: mostra dialog di selezione
+        document.getElementById("load-msg").textContent = `Trovate ${scanResp.n_series} serie. Seleziona…`;
+        selectedUid = await this._showSeriesPicker(scanResp.series);
+        if (!selectedUid) {
+          // Utente ha annullato
+          UI.hide("load-progress");
+          UI.setStatus("Caricamento annullato");
+          return;
+        }
+      } else if (scanResp.n_series === 1) {
+        // Una sola serie: usa direttamente
+        selectedUid = scanResp.series[0].series_uid;
+      }
+
+      // Step 2: Carica la serie selezionata
+      document.getElementById("load-msg").textContent = "Caricamento DICOM in corso…";
+      UI.setStatus("Caricamento serie DICOM…");
+
+      console.log("[LOAD] series_uid selezionato:", selectedUid);
+      console.log("[LOAD] inputDir:", inputDir, "phantomModel:", phantomModel);
+
+      const resp = await API.loadDicom(
+        inputDir,
+        phantomModel === "auto" ? null : phantomModel,
+        selectedUid
+      );
 
       AppState.inputDir = inputDir;
       AppState.outputDir = outputDir;
@@ -306,5 +336,88 @@ const Step1 = {
       UI.setStatus(`✗ Errore: ${err.message}`);
       alert(`Errore caricamento DICOM:\n${err.message}`);
     }
+  },
+
+  /**
+   * Shows a modal dialog for selecting which DICOM series to load.
+   * Returns a Promise that resolves with the selected series_uid or null.
+   */
+  _showSeriesPicker(seriesList) {
+    return new Promise((resolve) => {
+      const overlay = document.createElement("div");
+      overlay.className = "folder-browser-overlay";
+      overlay.innerHTML = `
+        <div class="folder-browser-modal" style="width:650px;max-height:80vh;">
+          <div class="fb-header">
+            <h3>Seleziona serie DICOM</h3>
+            <button class="btn btn-xs fb-close">✕</button>
+          </div>
+          <div class="fb-list" style="padding:12px;max-height:50vh;overflow-y:auto;"></div>
+          <div class="fb-footer">
+            <span style="font-size:11px;color:var(--text-muted);">${seriesList.length} serie trovate</span>
+            <div class="fb-actions">
+              <button class="btn btn-secondary fb-cancel">Annulla</button>
+            </div>
+          </div>
+        </div>
+      `;
+
+      const list = overlay.querySelector(".fb-list");
+      const close = () => { document.body.removeChild(overlay); };
+
+      for (const s of seriesList) {
+        const item = document.createElement("div");
+        item.className = "fb-item";
+        item.style.cursor = "pointer";
+        item.style.padding = "10px 12px";
+        item.style.marginBottom = "6px";
+        item.style.borderRadius = "var(--radius-sm)";
+        item.style.border = "1px solid var(--border)";
+        item.style.transition = "background 0.15s";
+        item.addEventListener("mouseenter", () => item.style.background = "var(--bg-hover)");
+        item.addEventListener("mouseleave", () => item.style.background = "");
+
+        const desc = s.series_description || "Senza descrizione";
+        const thickness = s.slice_thickness_mm > 0 ? `${s.slice_thickness_mm} mm` : "—";
+        const range = s.location_range > 0 ? `${s.location_range.toFixed(0)} mm` : "—";
+
+        item.innerHTML = `
+          <div style="display:flex;justify-content:space-between;align-items:center;">
+            <div>
+              <div style="font-weight:600;font-size:13px;color:var(--text-primary);">
+                📋 ${desc}
+              </div>
+              <div style="font-size:11px;color:var(--text-muted);margin-top:3px;">
+                ${s.n_slices} slice &nbsp;|&nbsp; Spessore: ${thickness} &nbsp;|&nbsp;
+                Range z: ${range} &nbsp;|&nbsp; ${s.kvp > 0 ? s.kvp + ' kV' : ''} &nbsp;|&nbsp;
+                Kernel: ${s.kernel || "—"}
+              </div>
+              <div style="font-size:10px;color:var(--text-muted);margin-top:2px;">
+                ${s.protocol || ""} ${s.manufacturer ? '— ' + s.manufacturer : ''} ${s.model || ''}
+              </div>
+            </div>
+            <div style="font-size:20px;color:var(--accent-blue);">›</div>
+          </div>
+        `;
+
+        item.addEventListener("click", () => {
+          close();
+          resolve(s.series_uid);
+        });
+        list.appendChild(item);
+      }
+
+      overlay.querySelector(".fb-close").addEventListener("click", () => {
+        close(); resolve(null);
+      });
+      overlay.querySelector(".fb-cancel").addEventListener("click", () => {
+        close(); resolve(null);
+      });
+      overlay.addEventListener("click", (e) => {
+        if (e.target === overlay) { close(); resolve(null); }
+      });
+
+      document.body.appendChild(overlay);
+    });
   },
 };

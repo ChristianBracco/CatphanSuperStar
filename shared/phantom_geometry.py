@@ -236,104 +236,60 @@ def find_phantom_center_large(arr: np.ndarray, pixel_spacing_mm: float,
                                 phantom_radius_mm: float = 100.0
                                 ) -> Tuple[int, int]:
     """
-    Centro phantom per CTP712 (disco uniforme grande).
+    Centro phantom per CTP712/CTP486 (disco uniforme grande).
 
-    Strategia a 3 livelli:
-    1. Hough circle sul bordo interno (cerchio nero, raggio ~75-80mm)
-       — il bordo più netto e affidabile
-    2. Centroide della maschera erosa (fallback)
-    3. Metodo generico Hough (ultimo fallback)
+    Usa lo stesso approccio che funziona bene per CTP515:
+      1. Soglia fissa -300 HU (esclude aria, include acrilico) → baricentro
+      2. Maschera circolare per escludere lettino → ricalcola baricentro
+      3. Raffinamento radiale per precisione sub-pixel
+
+    Per immagini non-HU (scala 0-255) usa soglia adattiva come fallback.
     """
     ps = pixel_spacing_mm
-    from skimage.filters import gaussian as _gauss
-    from skimage.transform import hough_circle, hough_circle_peaks
+    r_px = phantom_radius_mm / ps
 
-    # ── Metodo 1: Hough circle sul bordo interno (~75mm) ──────────────────
-    # Il CTP712 mostra un cerchio nero netto (bordo del supporto interno)
-    # a circa 75-80mm dal centro. Questo è il riferimento più affidabile.
-    try:
-        arr_f = arr.astype(float)
+    # ── Step 1: Baricentro con soglia fissa (stile CTP515) ────────────────
+    is_hu = bool(arr.min() < -200)
 
-        # Per il bordo interno, usiamo il gradiente dell'immagine HU direttamente
-        # (non la normalizzazione 0-1 che perde il contrasto HU)
-        from skimage.filters import sobel as _sobel
-        edges_grad = _sobel(arr_f)
-        # Soglia sul gradiente: solo bordi forti (transizione acrilico/aria)
-        edge_thresh = np.percentile(edges_grad, 92)
-        edges = (edges_grad > edge_thresh).astype(np.uint8)
+    if is_hu:
+        # Soglia -300 HU: esclude aria (-1000), include acrilico (~0-20 HU)
+        mask = (arr > -300).astype(np.float64)
+    else:
+        # Scala 0-255: soglia adattiva
+        thresh = adaptive_threshold(arr)
+        mask = (arr > thresh).astype(np.float64)
 
-        # Cerca cerchi con raggio 65-90mm (bordo interno del disco)
-        r_inner_mm = 65.0
-        r_outer_mm = 90.0
-        r_lo = max(10, int(r_inner_mm / ps))
-        r_hi = int(r_outer_mm / ps)
-        radii = np.arange(r_lo, r_hi + 1, 2)
+    total = mask.sum()
+    if total < 100:
+        # Fallback: centro immagine
+        return arr.shape[0] // 2, arr.shape[1] // 2
 
-        if len(radii) > 0:
-            hres = hough_circle(edges, radii)
-            acc, cx_h, cy_h, rr_h = hough_circle_peaks(
-                hres, radii, num_peaks=5,
-                min_xdistance=int(10.0 / ps),
-                min_ydistance=int(10.0 / ps),
-            )
+    rows = np.arange(arr.shape[0])
+    cols = np.arange(arr.shape[1])
+    cy0 = float(np.sum(mask.sum(axis=1) * rows) / total)
+    cx0 = float(np.sum(mask.sum(axis=0) * cols) / total)
+    print(f"    [CENTER712] Baricentro (soglia {'−300 HU' if is_hu else 'adattiva'}): "
+          f"({cy0:.1f},{cx0:.1f})")
 
-            if len(acc) > 0:
-                # Scegli il picco con accumulatore più alto
-                best_i = int(np.argmax(acc))
-                cy0 = float(cy_h[best_i])
-                cx0 = float(cx_h[best_i])
-                r_found = float(rr_h[best_i]) * ps
+    # ── Step 2: Escludi lettino con maschera circolare ────────────────────
+    # Il lettino è in basso e fuori dal raggio del phantom
+    Y, X = np.ogrid[:arr.shape[0], :arr.shape[1]]
+    circ = ((Y - cy0) ** 2 + (X - cx0) ** 2) <= (r_px * 1.05) ** 2
+    mask_clean = mask * circ
 
-                # Verifica ragionevolezza: centro dentro l'immagine con margine
-                margin = 30
-                if (margin < cy0 < arr.shape[0] - margin and
-                    margin < cx0 < arr.shape[1] - margin):
-                    print(f"    [CENTER712] Hough bordo interno: ({cy0:.0f},{cx0:.0f}) "
-                          f"r={r_found:.1f}mm  acc={acc[best_i]:.0f}")
-                    return int(round(cy0)), int(round(cx0))
-                else:
-                    print(f"    [CENTER712] Hough bordo interno fuori margine, skip")
-    except Exception as e:
-        print(f"    [CENTER712] Hough bordo interno fallito: {e}")
+    total_clean = mask_clean.sum()
+    if total_clean > 100:
+        cy0 = float(np.sum(mask_clean.sum(axis=1) * rows) / total_clean)
+        cx0 = float(np.sum(mask_clean.sum(axis=0) * cols) / total_clean)
+        print(f"    [CENTER712] Baricentro senza lettino: ({cy0:.1f},{cx0:.1f})")
 
-    # ── Metodo 2: Centroide maschera erosa ────────────────────────────────
-    try:
-        arr_b = _gauss(arr.astype(float), sigma=3.0)
-        if float(arr.min()) < -500:
-            mask = (arr_b > -400).astype(np.uint8)
-        else:
-            thresh = adaptive_threshold(arr_b)
-            mask = (arr_b > thresh).astype(np.uint8)
+    # ── Step 3: Raffinamento radiale ──────────────────────────────────────
+    mask_uint8 = (mask_clean > 0).astype(np.uint8) if total_clean > 100 else (mask > 0).astype(np.uint8)
+    refined_cy, refined_cx = _refine_center_radial(arr, mask_uint8, cy0, cx0, r_px * 0.7)
+    shift = math.hypot(refined_cy - cy0, refined_cx - cx0)
+    print(f"    [CENTER712] Raffinato: ({refined_cy},{refined_cx})  shift={shift:.1f}px")
 
-        mask = ndimage.binary_fill_holes(mask).astype(np.uint8)
-        labeled, n = ndimage.label(mask)
-        if n > 1:
-            sizes = ndimage.sum(mask, labeled, range(1, n + 1))
-            largest = int(np.argmax(sizes)) + 1
-            mask = (labeled == largest).astype(np.uint8)
-
-        # Erosione per rimuovere custodia esterna
-        erosion_px = max(5, int(20.0 / ps))
-        mask_eroded = ndimage.binary_erosion(mask, iterations=erosion_px).astype(np.uint8)
-        if mask_eroded.sum() < 100:
-            mask_eroded = mask
-
-        com = ndimage.center_of_mass(mask_eroded)
-        if not np.isnan(com[0]) and not np.isnan(com[1]):
-            cy0, cx0 = float(com[0]), float(com[1])
-            margin = 30
-            if margin < cy0 < arr.shape[0] - margin and margin < cx0 < arr.shape[1] - margin:
-                print(f"    [CENTER712] Centroide eroso: ({cy0:.0f},{cx0:.0f})")
-                return int(round(cy0)), int(round(cx0))
-    except Exception as e:
-        print(f"    [CENTER712] Centroide eroso fallito: {e}")
-
-    # ── Metodo 3: Fallback generico ───────────────────────────────────────
-    return _find_phantom_center_generic(
-        arr=arr, ps=ps, phantom_radius_mm=phantom_radius_mm,
-        hough_radius_factor=(0.75, 1.25),
-        hough_dist_threshold_mm=40.0, log_tag="CENTER712",
-    )
+    return refined_cy, refined_cx
 
 
 # ==============================================================================

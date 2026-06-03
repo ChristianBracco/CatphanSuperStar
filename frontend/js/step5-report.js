@@ -164,10 +164,62 @@ const Step5 = {
         color:var(--text-muted);"></div>`;
     container.appendChild(actionsCard);
 
+    // ── Multi-Thickness panel ────────────────────────────────────────────
+    const mtCard = this._createCard("grid-column: 1 / -1;");
+    mtCard.id = "multi-thickness-panel";
+    mtCard.innerHTML = `
+      <div class="report-card-header">
+        <h3>📐 Multi-Spessore</h3>
+        <button class="btn btn-secondary btn-sm" id="btn-add-thickness">+ Aggiungi serie per spessore</button>
+      </div>
+      <div id="mt-workflow" style="display:none;margin:12px 0;padding:12px;background:var(--bg-secondary);border-radius:var(--radius-sm);border:1px solid var(--border);">
+        <div id="mt-step-folder">
+          <label style="font-size:12px;color:var(--text-secondary);">Cartella serie assiale:</label>
+          <div style="display:flex;gap:8px;margin-top:4px;">
+            <input type="text" id="mt-folder-input" placeholder="Percorso cartella DICOM..." style="flex:1;padding:6px 8px;border:1px solid var(--border);border-radius:var(--radius-sm);font-size:12px;background:var(--bg-primary);color:var(--text-primary);" />
+            <button class="btn btn-secondary btn-sm" id="btn-mt-load">Carica</button>
+          </div>
+        </div>
+        <div id="mt-step-params" style="display:none;margin-top:12px;">
+          <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;">
+            <div>
+              <label style="font-size:11px;color:var(--text-muted);">Spessore nominale (mm)</label>
+              <input type="number" id="mt-nominal" step="0.1" min="0.1" value="1.0" style="width:100%;padding:4px 6px;border:1px solid var(--border);border-radius:var(--radius-sm);font-size:12px;background:var(--bg-primary);color:var(--text-primary);" />
+            </div>
+            <div>
+              <label style="font-size:11px;color:var(--text-muted);">Spacing R1 (mm)</label>
+              <input type="number" id="mt-spacing-r1" step="0.01" value="1.0" style="width:100%;padding:4px 6px;border:1px solid var(--border);border-radius:var(--radius-sm);font-size:12px;background:var(--bg-primary);color:var(--text-primary);" />
+            </div>
+            <div>
+              <label style="font-size:11px;color:var(--text-muted);">Spacing R2 (mm)</label>
+              <input type="number" id="mt-spacing-r2" step="0.01" value="0.25" style="width:100%;padding:4px 6px;border:1px solid var(--border);border-radius:var(--radius-sm);font-size:12px;background:var(--bg-primary);color:var(--text-primary);" />
+            </div>
+          </div>
+          <div id="mt-series-info" style="margin-top:8px;font-size:11px;color:var(--text-muted);"></div>
+          <div style="margin-top:8px;display:flex;gap:8px;">
+            <button class="btn btn-primary btn-sm" id="btn-mt-analyze">Analizza spessore</button>
+            <button class="btn btn-secondary btn-sm" id="btn-mt-cancel">Annulla</button>
+          </div>
+        </div>
+        <div id="mt-status" style="margin-top:8px;font-size:12px;"></div>
+      </div>
+      <div id="mt-buffer-table" style="margin-top:8px;"></div>
+    `;
+    container.appendChild(mtCard);
+
     // Bind action buttons
     document.getElementById("btn-gen-html")?.addEventListener("click", () => this.generateHtmlReport());
     document.getElementById("btn-save-db")?.addEventListener("click", () => this.saveToDatabase());
     document.getElementById("btn-print")?.addEventListener("click", () => window.print());
+
+    // Bind multi-thickness buttons
+    document.getElementById("btn-add-thickness")?.addEventListener("click", () => this._mtShowWorkflow());
+    document.getElementById("btn-mt-load")?.addEventListener("click", () => this._mtLoadSeries());
+    document.getElementById("btn-mt-analyze")?.addEventListener("click", () => this._mtAnalyze());
+    document.getElementById("btn-mt-cancel")?.addEventListener("click", () => this._mtHideWorkflow());
+
+    // Render existing buffer if any
+    this._mtRenderBuffer();
 
     // Render MTF charts after DOM is ready
     setTimeout(() => {
@@ -541,6 +593,142 @@ const Step5 = {
       }
       UI.setStatus(`✗ Errore salvataggio: ${err.message}`);
     }
+  },
+
+  // ═══════════════════════════════════════════════════════════════════════════
+  // MULTI-THICKNESS WORKFLOW
+  // ═══════════════════════════════════════════════════════════════════════════
+
+  _mtShowWorkflow() {
+    const wf = document.getElementById("mt-workflow");
+    if (wf) {
+      wf.style.display = "block";
+      document.getElementById("mt-step-folder").style.display = "block";
+      document.getElementById("mt-step-params").style.display = "none";
+      document.getElementById("mt-status").textContent = "";
+    }
+  },
+
+  _mtHideWorkflow() {
+    const wf = document.getElementById("mt-workflow");
+    if (wf) wf.style.display = "none";
+  },
+
+  async _mtLoadSeries() {
+    const folder = document.getElementById("mt-folder-input")?.value?.trim();
+    if (!folder) {
+      document.getElementById("mt-status").textContent = "⚠ Inserisci un percorso cartella";
+      document.getElementById("mt-status").style.color = "var(--accent-yellow, #ca8a04)";
+      return;
+    }
+
+    document.getElementById("mt-status").textContent = "Caricamento serie…";
+    document.getElementById("mt-status").style.color = "var(--text-muted)";
+
+    try {
+      const resp = await API.loadAdditionalSeries(folder);
+      AppState.additionalSeriesLoaded = true;
+      AppState.additionalSeriesMeta = resp;
+
+      // Mostra parametri
+      document.getElementById("mt-step-params").style.display = "block";
+      if (resp.nominal_thickness_mm > 0) {
+        document.getElementById("mt-nominal").value = resp.nominal_thickness_mm;
+      }
+      const infoEl = document.getElementById("mt-series-info");
+      infoEl.textContent = `✓ ${resp.n_slices} slice caricate — Serie: ${resp.series_description || "N/A"} — Nominale DICOM: ${resp.nominal_thickness_mm > 0 ? resp.nominal_thickness_mm + " mm" : "non disponibile"}`;
+      infoEl.style.color = "var(--accent-green, #16a34a)";
+      document.getElementById("mt-status").textContent = "";
+    } catch (err) {
+      document.getElementById("mt-status").textContent = `✗ ${err.message}`;
+      document.getElementById("mt-status").style.color = "var(--accent-red, #dc2626)";
+    }
+  },
+
+  async _mtAnalyze() {
+    const nominal = parseFloat(document.getElementById("mt-nominal")?.value || "0");
+    if (nominal <= 0) {
+      document.getElementById("mt-status").textContent = "⚠ Spessore nominale deve essere > 0";
+      document.getElementById("mt-status").style.color = "var(--accent-yellow, #ca8a04)";
+      return;
+    }
+
+    const spacingR1 = parseFloat(document.getElementById("mt-spacing-r1")?.value || "1.0");
+    const spacingR2 = parseFloat(document.getElementById("mt-spacing-r2")?.value || "0.25");
+
+    document.getElementById("mt-status").textContent = "Analisi spessore in corso…";
+    document.getElementById("mt-status").style.color = "var(--text-muted)";
+
+    try {
+      const resp = await API.analyzeAdditionalThickness({
+        nominal_thickness_mm: nominal,
+        spacing_r1_mm: spacingR1,
+        spacing_r2_mm: spacingR2,
+      });
+
+      AppState.thicknessBuffer.push(resp.entry);
+      this._mtHideWorkflow();
+      this._mtRenderBuffer();
+
+      document.getElementById("mt-status").textContent = "";
+      UI.setStatus(`✓ Spessore misurato: ${resp.entry.measured_mm} mm (${resp.entry.passed ? "PASS" : "FAIL"})`);
+    } catch (err) {
+      document.getElementById("mt-status").textContent = `✗ ${err.message}`;
+      document.getElementById("mt-status").style.color = "var(--accent-red, #dc2626)";
+    }
+  },
+
+  _mtRenderBuffer() {
+    const container = document.getElementById("mt-buffer-table");
+    if (!container) return;
+
+    if (AppState.thicknessBuffer.length === 0) {
+      container.innerHTML = `<p style="font-size:11px;color:var(--text-muted);text-align:center;padding:8px;">Nessuna misura aggiuntiva. Clicca "Aggiungi serie" per verificare lo spessore su altri protocolli.</p>`;
+      return;
+    }
+
+    const globalPassed = AppState.thicknessBuffer.every(e => e.passed);
+    let rows = "";
+    for (const e of AppState.thicknessBuffer) {
+      const sign = (e.measured_mm - e.nominal_mm) >= 0 ? "+" : "";
+      const delta = (e.measured_mm - e.nominal_mm).toFixed(2);
+      rows += `<tr>
+        <td>${e.index + 1}</td>
+        <td style="max-width:140px;overflow:hidden;text-overflow:ellipsis;">${e.series_description || "—"}</td>
+        <td>${e.nominal_mm.toFixed(2)}</td>
+        <td>${e.measured_mm.toFixed(2)}</td>
+        <td>${sign}${delta}</td>
+        <td>±${e.tolerance_mm.toFixed(1)}</td>
+        <td><span class="status-badge-sm ${e.passed ? 'pass' : 'fail'}">${e.passed ? '✓' : '✗'}</span></td>
+        <td><button class="btn-icon-sm mt-remove-btn" data-idx="${e.index}" title="Rimuovi">×</button></td>
+      </tr>`;
+    }
+
+    container.innerHTML = `
+      <table class="result-table" style="font-size:11px;width:100%;">
+        <thead><tr><th>#</th><th>Serie</th><th>Nom.</th><th>Mis.</th><th>Δ</th><th>Toll.</th><th>Esito</th><th></th></tr></thead>
+        <tbody>${rows}</tbody>
+      </table>
+      <div style="margin-top:6px;font-size:12px;font-weight:600;color:${globalPassed ? 'var(--accent-green,#16a34a)' : 'var(--accent-red,#dc2626)'};">
+        Esito globale: ${globalPassed ? '✓ PASS' : '✗ FAIL'} (${AppState.thicknessBuffer.length} misure)
+      </div>
+    `;
+
+    // Bind remove buttons
+    container.querySelectorAll(".mt-remove-btn").forEach(btn => {
+      btn.addEventListener("click", async () => {
+        const idx = parseInt(btn.dataset.idx);
+        try {
+          await API.deleteThicknessEntry(idx);
+          AppState.thicknessBuffer = AppState.thicknessBuffer.filter((_, i) => i !== idx);
+          // Re-index
+          AppState.thicknessBuffer.forEach((e, i) => e.index = i);
+          this._mtRenderBuffer();
+        } catch (err) {
+          console.warn("Remove thickness entry failed:", err);
+        }
+      });
+    });
   },
 
   // ═══════════════════════════════════════════════════════════════════════════

@@ -37,6 +37,11 @@ const AppState = {
   // DICOM metadata
   dicomMeta: null,
 
+  // Multi-thickness buffer
+  thicknessBuffer: [],
+  additionalSeriesLoaded: false,
+  additionalSeriesMeta: null,
+
   reset() {
     this.slices = [];
     this.thumbnails = [];
@@ -46,6 +51,9 @@ const AppState = {
     this.analysisComplete = false;
     this.moduleConfig = null;
     this.dicomMeta = null;
+    this.thicknessBuffer = [];
+    this.additionalSeriesLoaded = false;
+    this.additionalSeriesMeta = null;
   },
 };
 

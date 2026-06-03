@@ -297,8 +297,8 @@ def load_dicom_slice(filepath: str) -> DicomSlice:
         getattr(hdr, "Modality", "")
     ).upper()
 
-    # SOLO CT
-    if modality not in ("CT", ""):
+    # Accetta CT, vuoto, o OT (secondary capture / export)
+    if modality not in ("CT", "", "OT"):
 
         raise ValueError(
             f"Modality non CT: {modality}"
@@ -506,7 +506,7 @@ def load_dicom_slice(filepath: str) -> DicomSlice:
 # ==============================================================================
 
 def load_dicom_series(directory: str,
-                      recursive: bool = False) -> list[DicomSlice]:
+                      recursive: bool = True) -> list[DicomSlice]:
 
     if not os.path.isdir(directory):
 
@@ -750,3 +750,171 @@ def get_series_stats(
         "kvp":
             slices[0].kvp,
     }
+
+
+# ==============================================================================
+# SERIES DISCOVERY (scan senza caricare pixel data)
+# ==============================================================================
+
+def discover_series(directory: str, recursive: bool = True) -> list[dict]:
+    """
+    Scansiona una cartella DICOM e ritorna un elenco delle serie trovate,
+    raggruppate per SeriesInstanceUID.
+
+    Di default ricorsivo (cerca anche nelle sottocartelle).
+
+    Ritorna una lista di dict con:
+      - series_uid: SeriesInstanceUID
+      - series_description: SeriesDescription
+      - n_slices: numero di file nella serie
+      - slice_thickness_mm: spessore strato
+      - pixel_spacing_mm: pixel spacing
+      - kvp: kVp
+      - modality: CT, ecc.
+      - manufacturer: produttore
+      - model: modello scanner
+      - protocol: ProtocolName
+      - kernel: ConvolutionKernel
+      - location_range: escursione z (mm)
+      - files: lista percorsi file (per caricare la serie selezionata)
+    """
+    pydicom = _get_pydicom()
+
+    if not os.path.isdir(directory):
+        raise ValueError(f"Directory non valida: {directory}")
+
+    # Scan file — ricorsivo di default per trovare serie in sottocartelle
+    all_files = []
+    if recursive:
+        for root, dirs, files in os.walk(directory):
+            for f in files:
+                if not f.startswith("."):
+                    all_files.append(os.path.join(root, f))
+    else:
+        for f in os.listdir(directory):
+            path = os.path.join(directory, f)
+            if os.path.isfile(path) and not f.startswith("."):
+                all_files.append(path)
+
+    # Raggruppa per SeriesInstanceUID leggendo solo gli header
+    series_map = {}  # uid -> { meta, files, locations }
+
+    for filepath in all_files:
+        try:
+            hdr = pydicom.dcmread(filepath, stop_before_pixels=True, force=True)
+
+            # Accetta CT o modality assente (molti DICOM exportati non hanno Modality)
+            modality = _safe_str(getattr(hdr, "Modality", "")).upper()
+            if modality not in ("CT", "", "OT"):
+                continue
+
+            # Verifica minima che sia un'immagine (Rows presente = ha pixel data)
+            if not hasattr(hdr, "Rows") and not hasattr(hdr, "Columns"):
+                continue
+
+            uid = _safe_str(getattr(hdr, "SeriesInstanceUID", ""))
+            if not uid:
+                # Fallback: usa SeriesDescription + SliceThickness come chiave
+                desc = _safe_str(getattr(hdr, "SeriesDescription", "unknown"))
+                thick = _safe_float(getattr(hdr, "SliceThickness", 0.0))
+                uid = f"_no_uid_{desc}_{thick:.1f}"
+
+            if uid not in series_map:
+                # Prima occorrenza: salva metadati
+                ps_raw = getattr(hdr, "PixelSpacing", None)
+                ps = _safe_float(ps_raw, 1.0)
+
+                series_map[uid] = {
+                    "series_uid": uid,
+                    "series_description": _safe_str(getattr(hdr, "SeriesDescription", "")),
+                    "slice_thickness_mm": _safe_float(getattr(hdr, "SliceThickness", 0.0)),
+                    "pixel_spacing_mm": ps,
+                    "kvp": _safe_float(getattr(hdr, "KVP", 0.0)),
+                    "modality": modality or "CT",
+                    "manufacturer": _safe_str(getattr(hdr, "Manufacturer", "")),
+                    "model": _safe_str(getattr(hdr, "ManufacturerModelName", "")),
+                    "protocol": _safe_str(getattr(hdr, "ProtocolName", "")),
+                    "kernel": _safe_str(getattr(hdr, "ConvolutionKernel", "")),
+                    "files": [],
+                    "locations": [],
+                }
+
+            # Aggiungi file e location
+            ipp = getattr(hdr, "ImagePositionPatient", None)
+            if ipp is not None and len(ipp) >= 3:
+                loc = _safe_float(ipp[2])
+            else:
+                loc = _safe_float(getattr(hdr, "SliceLocation", 0.0))
+
+            series_map[uid]["files"].append(filepath)
+            series_map[uid]["locations"].append(loc)
+
+        except Exception:
+            continue
+
+    # Costruisci risultato ordinato per numero di slice (serie più grande prima)
+    result = []
+    for uid, info in series_map.items():
+        n = len(info["files"])
+        if n == 0:
+            continue
+        locs = info["locations"]
+        loc_min = min(locs) if locs else 0.0
+        loc_max = max(locs) if locs else 0.0
+        result.append({
+            "series_uid": uid,
+            "series_description": info["series_description"],
+            "n_slices": n,
+            "slice_thickness_mm": info["slice_thickness_mm"],
+            "pixel_spacing_mm": info["pixel_spacing_mm"],
+            "kvp": info["kvp"],
+            "modality": info["modality"],
+            "manufacturer": info["manufacturer"],
+            "model": info["model"],
+            "protocol": info["protocol"],
+            "kernel": info["kernel"],
+            "location_range": round(loc_max - loc_min, 1),
+            "location_min": round(loc_min, 1),
+            "location_max": round(loc_max, 1),
+            "files": info["files"],
+        })
+
+    # Ordina: più slice prima (la spirale è tipicamente la più numerosa)
+    result.sort(key=lambda s: s["n_slices"], reverse=True)
+
+    print(f"[DICOM] Trovate {len(result)} serie in {directory}")
+    for i, s in enumerate(result):
+        print(f"  [{i}] {s['series_description']:30s} "
+              f"N={s['n_slices']:3d}  th={s['slice_thickness_mm']:.1f}mm  "
+              f"z=[{s['location_min']:.0f}..{s['location_max']:.0f}]  "
+              f"kernel={s['kernel']}")
+
+    return result
+
+
+def load_dicom_series_by_files(filepaths: list[str]) -> list[DicomSlice]:
+    """
+    Carica una serie DICOM da una lista esplicita di percorsi file.
+    Usato dopo discover_series per caricare solo la serie selezionata.
+    """
+    slices = []
+    errors = []
+
+    for i, filepath in enumerate(filepaths):
+        filename = os.path.basename(filepath)
+        try:
+            sl = load_dicom_slice(filepath)
+            slices.append(sl)
+        except Exception as e:
+            errors.append(f"{filename}: {e}")
+
+    if not slices:
+        msg = "Nessun DICOM valido nei file forniti."
+        if errors:
+            msg += "\n" + "\n".join(errors[:10])
+        raise ValueError(msg)
+
+    slices.sort(key=lambda s: (s.slice_location, s.instance_number))
+
+    print(f"[DICOM] Caricati {len(slices)} slice dalla serie selezionata")
+    return slices
