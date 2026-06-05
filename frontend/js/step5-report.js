@@ -154,9 +154,12 @@ const Step5 = {
 
     // ── Action buttons card ──────────────────────────────────────────────
     const actionsCard = this._createCard("grid-column: 1 / -1;");
+    const reportExists = !!AppState._generatedReportPath;
     actionsCard.innerHTML = `
       <div style="display:flex;gap:12px;flex-wrap:wrap;justify-content:center;padding:8px;">
-        <button class="btn btn-primary" id="btn-gen-html">📄 Genera Report HTML</button>
+        ${reportExists
+          ? `<span style="font-size:12px;color:var(--accent-green);padding:8px;">✓ Report già generato</span>`
+          : `<button class="btn btn-primary" id="btn-gen-html">📄 Genera Report HTML</button>`}
         <button class="btn btn-secondary" id="btn-save-db">💾 Salva nel Database</button>
         <button class="btn btn-secondary" id="btn-print">🖨 Stampa</button>
       </div>
@@ -172,37 +175,10 @@ const Step5 = {
         <h3>📐 Multi-Spessore</h3>
         <button class="btn btn-secondary btn-sm" id="btn-add-thickness">+ Aggiungi serie per spessore</button>
       </div>
-      <div id="mt-workflow" style="display:none;margin:12px 0;padding:12px;background:var(--bg-secondary);border-radius:var(--radius-sm);border:1px solid var(--border);">
-        <div id="mt-step-folder">
-          <label style="font-size:12px;color:var(--text-secondary);">Cartella serie assiale:</label>
-          <div style="display:flex;gap:8px;margin-top:4px;">
-            <input type="text" id="mt-folder-input" placeholder="Percorso cartella DICOM..." style="flex:1;padding:6px 8px;border:1px solid var(--border);border-radius:var(--radius-sm);font-size:12px;background:var(--bg-primary);color:var(--text-primary);" />
-            <button class="btn btn-secondary btn-sm" id="btn-mt-load">Carica</button>
-          </div>
-        </div>
-        <div id="mt-step-params" style="display:none;margin-top:12px;">
-          <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;">
-            <div>
-              <label style="font-size:11px;color:var(--text-muted);">Spessore nominale (mm)</label>
-              <input type="number" id="mt-nominal" step="0.1" min="0.1" value="1.0" style="width:100%;padding:4px 6px;border:1px solid var(--border);border-radius:var(--radius-sm);font-size:12px;background:var(--bg-primary);color:var(--text-primary);" />
-            </div>
-            <div>
-              <label style="font-size:11px;color:var(--text-muted);">Spacing R1 (mm)</label>
-              <input type="number" id="mt-spacing-r1" step="0.01" value="1.0" style="width:100%;padding:4px 6px;border:1px solid var(--border);border-radius:var(--radius-sm);font-size:12px;background:var(--bg-primary);color:var(--text-primary);" />
-            </div>
-            <div>
-              <label style="font-size:11px;color:var(--text-muted);">Spacing R2 (mm)</label>
-              <input type="number" id="mt-spacing-r2" step="0.01" value="0.25" style="width:100%;padding:4px 6px;border:1px solid var(--border);border-radius:var(--radius-sm);font-size:12px;background:var(--bg-primary);color:var(--text-primary);" />
-            </div>
-          </div>
-          <div id="mt-series-info" style="margin-top:8px;font-size:11px;color:var(--text-muted);"></div>
-          <div style="margin-top:8px;display:flex;gap:8px;">
-            <button class="btn btn-primary btn-sm" id="btn-mt-analyze">Analizza spessore</button>
-            <button class="btn btn-secondary btn-sm" id="btn-mt-cancel">Annulla</button>
-          </div>
-        </div>
-        <div id="mt-status" style="margin-top:8px;font-size:12px;"></div>
-      </div>
+      <p style="font-size:11px;color:var(--text-muted);margin:4px 0 8px;">
+        Carica un'altra serie (stesso fantoccio, spessore diverso), assegna la slice CTP682, analizza.
+        Il risultato verrà aggiunto alla tabella qui sotto.
+      </p>
       <div id="mt-buffer-table" style="margin-top:8px;"></div>
     `;
     container.appendChild(mtCard);
@@ -212,11 +188,8 @@ const Step5 = {
     document.getElementById("btn-save-db")?.addEventListener("click", () => this.saveToDatabase());
     document.getElementById("btn-print")?.addEventListener("click", () => window.print());
 
-    // Bind multi-thickness buttons
+    // Bind multi-thickness button
     document.getElementById("btn-add-thickness")?.addEventListener("click", () => this._mtShowWorkflow());
-    document.getElementById("btn-mt-load")?.addEventListener("click", () => this._mtLoadSeries());
-    document.getElementById("btn-mt-analyze")?.addEventListener("click", () => this._mtAnalyze());
-    document.getElementById("btn-mt-cancel")?.addEventListener("click", () => this._mtHideWorkflow());
 
     // Render existing buffer if any
     this._mtRenderBuffer();
@@ -232,7 +205,7 @@ const Step5 = {
           const mtf10 = parseFloat(el.dataset.mtf10 || 0);
           const perType = JSON.parse(el.dataset.pertype || "{}");
           if (freq.length > 2) {
-            const chart = Charts.mtfChart({ freq, mtf, mtf50, mtf10, perType }, { freqUnit: "lp/mm" });
+            const chart = Charts.mtfChart({ freq, mtf, mtf50, mtf10, perType }, { freqUnit: "lp/cm" });
             if (chart) el.appendChild(chart);
           }
         } catch (e) { console.warn("MTF chart render error:", e); }
@@ -397,8 +370,8 @@ const Step5 = {
     if (r.psf_mtf_50) {
       html += `<h4 style="font-size:12px;margin:10px 0 4px;color:var(--text-secondary);">PSF / MTF</h4>`;
       html += `<table class="report-summary-table"><tbody>`;
-      html += `<tr><td>MTF50</td><td>${UI.fmt(r.psf_mtf_50 * 10, 2)} lp/cm</td></tr>`;
-      if (r.psf_mtf_10) html += `<tr><td>MTF10</td><td>${UI.fmt(r.psf_mtf_10 * 10, 2)} lp/cm</td></tr>`;
+      html += `<tr><td>MTF50</td><td>${UI.fmt(r.psf_mtf_50, 2)} lp/cm</td></tr>`;
+      if (r.psf_mtf_10) html += `<tr><td>MTF10</td><td>${UI.fmt(r.psf_mtf_10, 2)} lp/cm</td></tr>`;
       html += `</tbody></table>`;
       html += `<div class="report-mtf-chart" data-freq='${JSON.stringify(r.psf_mtf_freq || [])}'
         data-mtf='${JSON.stringify(r.psf_mtf_values || [])}'
@@ -513,8 +486,8 @@ const Step5 = {
   _detailCtp591(r) {
     const mod = r._mod || "ctp591";
     let html = `<div class="report-kv-grid">`;
-    if (r.psf_mtf50) html += this._kvItemEditable(mod, "mtf50", "MTF50", `${UI.fmt(r.psf_mtf50,3)} lp/mm ${UI.passIcon(r.psf_passed)}`, { editable: false });
-    if (r.psf_mtf10) html += this._kvItemEditable(mod, "mtf10", "MTF10", `${UI.fmt(r.psf_mtf10,3)} lp/mm`, { editable: false });
+    if (r.psf_mtf50) html += this._kvItemEditable(mod, "mtf50", "MTF50", `${UI.fmt(r.psf_mtf50,3)} lp/cm ${UI.passIcon(r.psf_passed)}`, { editable: false });
+    if (r.psf_mtf10) html += this._kvItemEditable(mod, "mtf10", "MTF10", `${UI.fmt(r.psf_mtf10,3)} lp/cm`, { editable: false });
     if (r.thickness_measured_mm) html += this._kvItemEditable(mod, "thickness_meas", "Spessore misurato", UI.fmt(r.thickness_measured_mm,2), { editable: true, rawValue: UI.fmt(r.thickness_measured_mm,2), suffix: " mm" });
     if (r.thickness_nominal_mm) html += this._kvItemEditable(mod, "thickness_nom", "Spessore nominale", UI.fmt(r.thickness_nominal_mm,2), { editable: false, suffix: " mm" });
     if (r.thickness_delta_pct) html += this._kvItemEditable(mod, "thickness_delta", "Deviazione", `${UI.fmt(r.thickness_delta_pct,1)}%`, { editable: false });
@@ -528,8 +501,34 @@ const Step5 = {
 
   async generateHtmlReport() {
     const statusEl = document.getElementById("report-actions-status");
+
+    // Se il report è già stato generato e siamo dopo una sub-sessione,
+    // avvisa che non si può rigenerare (lo stato è stato sovrascritto)
+    if (AppState._generatedReportPath && AppState._mtMainResults) {
+      if (statusEl) {
+        statusEl.innerHTML = `⚠ Report già generato: <code>${AppState._generatedReportPath}</code><br>
+          <span style="font-size:11px;">Gli spessori aggiuntivi vengono aggiunti automaticamente. Per rigenerare, ricarica la serie originale.</span>`;
+        statusEl.style.color = "var(--accent-yellow)";
+      }
+      return;
+    }
+
     if (statusEl) statusEl.textContent = "Generazione report HTML…";
     UI.setStatus("Generazione report HTML…");
+
+    // Sincronizza i valori interattivi dello spessore col backend prima di generare
+    const sensKey = AppState.phantomModel?.includes("600") ? "ctp404" : "ctp682";
+    const sensResults = AppState.results[sensKey]?.results;
+    if (sensResults && (sensResults.meas_thickness_mm || sensResults.bead_thickness_r1)) {
+      try {
+        await API.post("/update-thickness-values", {
+          module: sensKey,
+          meas_thickness_mm: sensResults.meas_thickness_mm || 0,
+          bead_thickness_r1: sensResults.bead_thickness_r1 || 0,
+          bead_thickness_r2: sensResults.bead_thickness_r2 || 0,
+        });
+      } catch(e) { console.warn("Could not sync thickness values:", e); }
+    }
 
     // Get max_visible_lp_cm from resolution module results
     const resMod = AppState.results["ctp714"] || AppState.results["ctp528"];
@@ -557,6 +556,10 @@ const Step5 = {
         statusEl.style.color = "var(--accent-green)";
       }
       UI.setStatus(`✓ Report HTML salvato: ${resp.html_path}`);
+
+      // Salva il path per aggiornamenti successivi (multi-spessore)
+      AppState._generatedReportPath = resp.html_path;
+      try { localStorage.setItem("catphan_report_path", resp.html_path); } catch(e) {}
 
       // Open in new tab if possible
       if (window.electronAPI && window.electronAPI.openFile) {
@@ -600,81 +603,124 @@ const Step5 = {
   // ═══════════════════════════════════════════════════════════════════════════
 
   _mtShowWorkflow() {
-    const wf = document.getElementById("mt-workflow");
-    if (wf) {
-      wf.style.display = "block";
-      document.getElementById("mt-step-folder").style.display = "block";
-      document.getElementById("mt-step-params").style.display = "none";
-      document.getElementById("mt-status").textContent = "";
-    }
+    // Salva lo stato principale sul BACKEND prima di partire con la sub-sessione
+    API.saveMainState().then(() => {
+      // Salva anche sul frontend
+      if (!AppState._mtMainResults) {
+        AppState._mtMainResults = {
+          results: JSON.parse(JSON.stringify(AppState.results || {})),
+          phantomModel: AppState.phantomModel,
+          inputDir: AppState.inputDir,
+          dicomMeta: AppState.dicomMeta ? JSON.parse(JSON.stringify(AppState.dicomMeta)) : null,
+          metaInfo: JSON.parse(JSON.stringify(AppState.metaInfo || {})),
+        };
+      }
+      AppState._mtSubSession = true;
+      UI.setStatus("📐 Multi-spessore: carica la nuova serie, assegna le slice, poi analizza il CTP682");
+      UI.showStep(1);
+    }).catch(err => {
+      console.warn("Failed to save main state:", err);
+      // Procedi comunque
+      AppState._mtSubSession = true;
+      UI.showStep(1);
+    });
   },
 
   _mtHideWorkflow() {
-    const wf = document.getElementById("mt-workflow");
-    if (wf) wf.style.display = "none";
+    AppState._mtSubSession = false;
   },
 
   async _mtLoadSeries() {
-    const folder = document.getElementById("mt-folder-input")?.value?.trim();
-    if (!folder) {
-      document.getElementById("mt-status").textContent = "⚠ Inserisci un percorso cartella";
-      document.getElementById("mt-status").style.color = "var(--accent-yellow, #ca8a04)";
-      return;
-    }
-
-    document.getElementById("mt-status").textContent = "Caricamento serie…";
-    document.getElementById("mt-status").style.color = "var(--text-muted)";
-
-    try {
-      const resp = await API.loadAdditionalSeries(folder);
-      AppState.additionalSeriesLoaded = true;
-      AppState.additionalSeriesMeta = resp;
-
-      // Mostra parametri
-      document.getElementById("mt-step-params").style.display = "block";
-      if (resp.nominal_thickness_mm > 0) {
-        document.getElementById("mt-nominal").value = resp.nominal_thickness_mm;
-      }
-      const infoEl = document.getElementById("mt-series-info");
-      infoEl.textContent = `✓ ${resp.n_slices} slice caricate — Serie: ${resp.series_description || "N/A"} — Nominale DICOM: ${resp.nominal_thickness_mm > 0 ? resp.nominal_thickness_mm + " mm" : "non disponibile"}`;
-      infoEl.style.color = "var(--accent-green, #16a34a)";
-      document.getElementById("mt-status").textContent = "";
-    } catch (err) {
-      document.getElementById("mt-status").textContent = `✗ ${err.message}`;
-      document.getElementById("mt-status").style.color = "var(--accent-red, #dc2626)";
-    }
+    // Non usato — in modalità semplice, ripartiamo dal Step 1
   },
 
   async _mtAnalyze() {
-    const nominal = parseFloat(document.getElementById("mt-nominal")?.value || "0");
-    if (nominal <= 0) {
-      document.getElementById("mt-status").textContent = "⚠ Spessore nominale deve essere > 0";
-      document.getElementById("mt-status").style.color = "var(--accent-yellow, #ca8a04)";
-      return;
+    // Non usato — l'analisi avviene in Step 4 normale
+  },
+
+  /**
+   * Chiamato da Step 4 quando l'analisi CTP682 è completata in modalità sub-sessione.
+   * Salva il risultato nel buffer e aggiorna il report HTML se già generato.
+   */
+  _mtOnSubSessionComplete(results) {
+    const r = results?.results || results;
+
+    const measured = r.meas_thickness_mm || 0;
+    const nominal = AppState.dicomMeta?.slice_thickness_mm || 0;
+    const ramp1 = r.bead_thickness_r1 || 0;
+    const ramp2 = r.bead_thickness_r2 || 0;
+
+    if (measured > 0 || ramp1 > 0 || ramp2 > 0) {
+      const valid = [ramp1, ramp2].filter(v => v > 0);
+      const meas = valid.length > 0 ? valid.reduce((a,b)=>a+b,0)/valid.length : measured;
+      const tol = nominal <= 5 ? 1.0 : nominal <= 10 ? 1.5 : 2.0;
+      const delta = Math.abs(meas - nominal);
+      const passed = delta <= tol;
+
+      const entry = {
+        index: AppState.thicknessBuffer.length,
+        nominal_mm: nominal,
+        measured_mm: parseFloat(meas.toFixed(2)),
+        ramp1_mm: ramp1,
+        ramp2_mm: ramp2,
+        delta_mm: parseFloat(delta.toFixed(2)),
+        tolerance_mm: tol,
+        passed: passed,
+        series_description: AppState.dicomMeta?.series_description || "",
+        acquisition_datetime: AppState.dicomMeta?.study_date || "",
+        spacing_r1: 1.0,
+        spacing_r2: 0.25,
+      };
+      AppState.thicknessBuffer.push(entry);
+
+      // Aggiorna il report HTML se già generato
+      if (!AppState._generatedReportPath) {
+        try { AppState._generatedReportPath = localStorage.getItem("catphan_report_path"); } catch(e) {}
+      }
+      if (AppState._generatedReportPath) {
+        this._mtAppendToReport();
+      }
+
+      UI.setStatus(`✓ Spessore ${meas.toFixed(2)}mm salvato (${passed ? "PASS" : "FAIL"})`);
+    } else {
+      UI.setStatus("⚠ Nessun risultato di spessore da salvare");
     }
 
-    const spacingR1 = parseFloat(document.getElementById("mt-spacing-r1")?.value || "1.0");
-    const spacingR2 = parseFloat(document.getElementById("mt-spacing-r2")?.value || "0.25");
+    AppState._mtSubSession = false;
 
-    document.getElementById("mt-status").textContent = "Analisi spessore in corso…";
-    document.getElementById("mt-status").style.color = "var(--text-muted)";
+    // Ripristina i risultati frontend dell'analisi principale
+    if (AppState._mtMainResults) {
+      AppState.results = AppState._mtMainResults.results;
+      AppState.phantomModel = AppState._mtMainResults.phantomModel;
+      AppState.dicomMeta = AppState._mtMainResults.dicomMeta;
+      AppState.metaInfo = AppState._mtMainResults.metaInfo;
+    }
 
+    // Torna a Step 5
+    this.setup();
+    UI.showStep(5);
+  },
+
+  /**
+   * Appende la sezione multi-spessore al report HTML già generato sul disco.
+   */
+  async _mtAppendToReport() {
+    const path = AppState._generatedReportPath || localStorage.getItem("catphan_report_path");
+    if (!path) {
+      console.warn("[MT] No report path available to append thickness");
+      return;
+    }
+    console.log("[MT] Appending thickness to report:", path, "buffer:", AppState.thicknessBuffer.length);
     try {
-      const resp = await API.analyzeAdditionalThickness({
-        nominal_thickness_mm: nominal,
-        spacing_r1_mm: spacingR1,
-        spacing_r2_mm: spacingR2,
+      const resp = await API.post("/append-thickness-to-report", {
+        html_path: path,
+        thickness_buffer: AppState.thicknessBuffer,
       });
-
-      AppState.thicknessBuffer.push(resp.entry);
-      this._mtHideWorkflow();
-      this._mtRenderBuffer();
-
-      document.getElementById("mt-status").textContent = "";
-      UI.setStatus(`✓ Spessore misurato: ${resp.entry.measured_mm} mm (${resp.entry.passed ? "PASS" : "FAIL"})`);
+      console.log("[MT] Append result:", resp);
+      UI.setStatus(`✓ Tabella spessori aggiornata nel report HTML`);
     } catch (err) {
-      document.getElementById("mt-status").textContent = `✗ ${err.message}`;
-      document.getElementById("mt-status").style.color = "var(--accent-red, #dc2626)";
+      console.warn("[MT] Failed to append thickness to report:", err);
+      UI.setStatus(`⚠ Impossibile aggiornare il report: ${err.message}`);
     }
   },
 
@@ -692,25 +738,41 @@ const Step5 = {
     for (const e of AppState.thicknessBuffer) {
       const sign = (e.measured_mm - e.nominal_mm) >= 0 ? "+" : "";
       const delta = (e.measured_mm - e.nominal_mm).toFixed(2);
-      rows += `<tr>
-        <td>${e.index + 1}</td>
-        <td style="max-width:140px;overflow:hidden;text-overflow:ellipsis;">${e.series_description || "—"}</td>
-        <td>${e.nominal_mm.toFixed(2)}</td>
-        <td>${e.measured_mm.toFixed(2)}</td>
-        <td>${sign}${delta}</td>
-        <td>±${e.tolerance_mm.toFixed(1)}</td>
-        <td><span class="status-badge-sm ${e.passed ? 'pass' : 'fail'}">${e.passed ? '✓' : '✗'}</span></td>
+      const rowColor = e.passed ? "" : "background:rgba(239,68,68,0.05);";
+      rows += `<tr style="${rowColor}">
+        <td style="text-align:center;font-weight:600;">${e.index + 1}</td>
+        <td title="${e.series_description || ''}">${e.series_description || "—"}</td>
+        <td style="text-align:center;font-weight:600;">${e.nominal_mm.toFixed(1)}</td>
+        <td style="text-align:center;">${e.ramp1_mm > 0 ? e.ramp1_mm.toFixed(2) : "—"}</td>
+        <td style="text-align:center;">${e.ramp2_mm > 0 ? e.ramp2_mm.toFixed(2) : "—"}</td>
+        <td style="text-align:center;font-weight:600;">${e.measured_mm.toFixed(2)}</td>
+        <td style="text-align:center;">${sign}${delta}</td>
+        <td style="text-align:center;">±${e.tolerance_mm.toFixed(1)}</td>
+        <td style="text-align:center;"><span class="status-badge-sm ${e.passed ? 'pass' : 'fail'}">${e.passed ? '✓ PASS' : '✗ FAIL'}</span></td>
         <td><button class="btn-icon-sm mt-remove-btn" data-idx="${e.index}" title="Rimuovi">×</button></td>
       </tr>`;
     }
 
     container.innerHTML = `
-      <table class="result-table" style="font-size:11px;width:100%;">
-        <thead><tr><th>#</th><th>Serie</th><th>Nom.</th><th>Mis.</th><th>Δ</th><th>Toll.</th><th>Esito</th><th></th></tr></thead>
+      <table class="result-table" style="font-size:11px;width:100%;border-collapse:collapse;">
+        <thead><tr style="background:var(--bg-surface);">
+          <th style="width:30px;">#</th>
+          <th>Serie / Protocollo</th>
+          <th style="width:55px;">Nom. (mm)</th>
+          <th style="width:60px;">Rampa 1</th>
+          <th style="width:60px;">Rampa 2</th>
+          <th style="width:60px;">Media</th>
+          <th style="width:50px;">Δ (mm)</th>
+          <th style="width:50px;">Toll.</th>
+          <th style="width:60px;">Esito</th>
+          <th style="width:30px;"></th>
+        </tr></thead>
         <tbody>${rows}</tbody>
       </table>
-      <div style="margin-top:6px;font-size:12px;font-weight:600;color:${globalPassed ? 'var(--accent-green,#16a34a)' : 'var(--accent-red,#dc2626)'};">
-        Esito globale: ${globalPassed ? '✓ PASS' : '✗ FAIL'} (${AppState.thicknessBuffer.length} misure)
+      <div style="margin-top:8px;padding:6px 10px;border-radius:var(--radius-sm);font-size:12px;font-weight:600;
+        background:${globalPassed ? 'rgba(34,197,94,0.1)' : 'rgba(239,68,68,0.1)'};
+        color:${globalPassed ? 'var(--accent-green,#16a34a)' : 'var(--accent-red,#dc2626)'};">
+        Esito globale spessore: ${globalPassed ? '✓ CONFORME' : '✗ NON CONFORME'} — ${AppState.thicknessBuffer.length} protocolli verificati
       </div>
     `;
 
@@ -721,7 +783,6 @@ const Step5 = {
         try {
           await API.deleteThicknessEntry(idx);
           AppState.thicknessBuffer = AppState.thicknessBuffer.filter((_, i) => i !== idx);
-          // Re-index
           AppState.thicknessBuffer.forEach((e, i) => e.index = i);
           this._mtRenderBuffer();
         } catch (err) {

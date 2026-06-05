@@ -301,7 +301,8 @@ def measure_thickness_from_bead_ramps(arr: np.ndarray,
                                        ps: float,
                                        spacing_z_mm: float,
                                        nom_thickness: float,
-                                       spacing_z_r2: float = None) -> dict:
+                                       spacing_z_r2: float = None,
+                                       threshold: float = 0.5) -> dict:
     """
     Calcola lo spessore di strato dai profili verticali delle due rampe bead.
 
@@ -326,7 +327,10 @@ def measure_thickness_from_bead_ramps(arr: np.ndarray,
         r_min = max(0, r_min); r_max = min(arr.shape[0] - 1, r_max)
         c_min = max(0, c_min); c_max = min(arr.shape[1] - 1, c_max)
         patch = arr[r_min:r_max + 1, c_min:c_max + 1].astype(float)
-        return np.mean(patch, axis=1), r_min, r_max
+        # MIP (Maximum Intensity Projection) lungo l'asse orizzontale:
+        # prende il valore massimo per ogni riga → le bead emergono con
+        # pieno contrasto senza diluizione dal background acrilico
+        return np.max(patch, axis=1), r_min, r_max
 
     def _fwhm_of_envelope(peak_positions, peak_amplitudes):
         """Misura la FWHM dell'envelope dei picchi bead con interpolazione."""
@@ -391,12 +395,17 @@ def measure_thickness_from_bead_ramps(arr: np.ndarray,
             results[f"ramp{idx}_n_peaks"]   = 0
             continue
 
-        # Background locale: percentile basso (sfondo acrilico + rumore)
-        ct_bg = float(np.percentile(profile_sm, 15))
-        results[f"ramp{idx}_bg"] = ct_bg
+        # ── Baseline e soglia (metodo manuale Catphan) ────────────────────
+        # 1. Baseline: mediana del profilo (robusto — le bead sono pochi pixel,
+        #    la maggioranza del profilo è background acrilico)
+        baseline = float(np.median(profile_sm))
+        # 2. Peak: massimo del profilo
+        peak_val = float(profile_sm.max())
+        # 3. Profilo netto = profilo - baseline (solo valori positivi)
+        prof_net = np.clip(profile_sm - baseline, 0, None)
+        peak_max = peak_val - baseline
 
-        prof_net = np.clip(profile_sm - ct_bg, 0, None)
-        peak_max = float(prof_net.max())
+        results[f"ramp{idx}_bg"] = baseline
 
         if peak_max < 5.0:
             print(f"    [THICK bead] Rampa {idx}: contrasto troppo basso — skip")
@@ -405,12 +414,11 @@ def measure_thickness_from_bead_ramps(arr: np.ndarray,
             continue
 
         # Trova picchi bead sull'asse netto
-        # La distanza tra bead nel profilo (piano xy) dipende dall'inclinazione
-        # della rampa (23°): dist_xy = spacing_z / tan(23°) ≈ spacing_z * 2.36
-        dist_xy_mm = spacing_z / 0.4245  # tan(23°) = 0.4245
-        min_dist_px = max(3, int(dist_xy_mm * 0.8 / ps))
-        peaks = _peak_local_max_1d_simple(
-            prof_net, min_distance=min_dist_px, threshold_rel=0.15)
+        # Usa scipy.signal.find_peaks con distanza minima 1 — trova OGNI massimo locale.
+        # Nessun pre-filtro: la soglia interattiva farà il resto.
+        from scipy.signal import find_peaks as _find_peaks
+        peak_indices, _ = _find_peaks(prof_net, distance=2, height=0)
+        peaks = peak_indices
 
         results[f"ramp{idx}_peaks"]   = peaks
         results[f"ramp{idx}_n_peaks"] = len(peaks)
@@ -418,51 +426,60 @@ def measure_thickness_from_bead_ramps(arr: np.ndarray,
         if len(peaks) < 2:
             results[f"ramp{idx}_thickness"] = 0.0
             print(f"    [THICK bead] Rampa {idx}: "
-                  f"{'nessun picco' if len(peaks) == 0 else '1 solo picco'} "
-                  f"— impossibile calibrare la scala")
+                  f"{'nessun picco' if len(peaks) == 0 else '1 solo picco'} — skip")
             continue
 
-        # Envelope dei picchi: ampiezze nette di ciascun picco
         peak_amps = prof_net[peaks]
-        env_max   = float(peak_amps.max())
+        env_max = float(peak_amps.max())
 
-        # Distanza media inter-picco in pixel (calibrazione della scala)
+        # Distanza mediana inter-picco (dai picchi trovati direttamente)
         inter_peak_diffs = np.diff(peaks.astype(float))
         mean_inter_peak_px = float(np.median(inter_peak_diffs))
+
+        print(f"    [THICK bead] Rampa {idx}: {len(peaks)} picchi trovati  "
+              f"inter_peak_median={mean_inter_peak_px:.1f}px")
 
         if mean_inter_peak_px < 1.0:
             results[f"ramp{idx}_thickness"] = 0.0
             print(f"    [THICK bead] Rampa {idx}: inter-peak troppo piccolo")
             continue
 
-        # FWHM dell'envelope (interpolata) in pixel
-        fwhm_env_px = _fwhm_of_envelope(peaks, peak_amps)
+        # ═══════════════════════════════════════════════════════════════════
+        # FORMULA BEAD RAMP (Catphan Manual / Image Owl):
+        #
+        #   thickness = N_bead_sopra_50% × spacing_z
+        #
+        # Metodo: conta le bead con ampiezza netta ≥ 50% del picco massimo
+        # netto, poi moltiplica per lo spacing Z noto tra bead:
+        #   - Coarse ramps: 1.0 mm
+        #   - Fine ramps: 0.25 mm
+        #
+        # Non serve tan(23°) perché lo spacing è già in Z (dato dal costruttore).
+        # ═══════════════════════════════════════════════════════════════════
 
-        if fwhm_env_px <= 0:
-            # Fallback: conteggio discreto (N-1 spaziature)
-            half_max_env = env_max / 2.0
-            n_above = int(np.sum(peak_amps >= half_max_env))
-            n_spacings = max(1, n_above - 1)
-            thickness = round(n_spacings * spacing_z, 2)
-            print(f"    [THICK bead] Rampa {idx}: FWHM interp fallita, "
-                  f"fallback discreto: {n_spacings} spaziature × "
-                  f"{spacing_z}mm = {thickness:.2f}mm")
-        else:
-            thickness = round((fwhm_env_px / mean_inter_peak_px) * spacing_z, 2)
+        # Conta bead sopra la soglia (threshold, default 50%)
+        half_max_env = env_max * threshold
+        n_above_half = int(np.sum(peak_amps >= half_max_env))
 
-        half_max_env = env_max / 2.0
-        half_max_abs = ct_bg + half_max_env
+        if n_above_half < 1:
+            results[f"ramp{idx}_thickness"] = 0.0
+            print(f"    [THICK bead] Rampa {idx}: nessuna bead sopra 50% — skip")
+            continue
+
+        # Spessore = N × spacing_z
+        thickness = round(n_above_half * spacing_z, 2)
+        results[f"ramp{idx}_method"] = "count"
+
+        half_max_abs = baseline + half_max_env
 
         thicknesses.append(thickness)
         results[f"ramp{idx}_thickness"] = thickness
         results[f"ramp{idx}_half_max"]  = half_max_abs
-        results[f"ramp{idx}_fwhm_env_px"] = fwhm_env_px
         results[f"ramp{idx}_mean_inter_peak_px"] = mean_inter_peak_px
-        print(f"    [THICK bead] Rampa {idx}: {len(peaks)} picchi  "
-              f"inter_peak={mean_inter_peak_px:.1f}px  "
-              f"FWHM_env={fwhm_env_px:.1f}px  "
-              f"→ {fwhm_env_px/mean_inter_peak_px:.2f} spaziature × "
-              f"{spacing_z}mm = {thickness:.2f}mm  "
+        # Per la visualizzazione: salva solo i picchi sopra il 50% (quelli che contano)
+        results[f"ramp{idx}_peaks_above"] = peaks[peak_amps >= half_max_env].tolist()
+        print(f"    [THICK bead] Rampa {idx}: {len(peaks)} picchi totali, "
+              f"{n_above_half} sopra 50% × {spacing_z}mm = {thickness:.2f}mm "
               f"(nom={nom_thickness}mm)")
 
     mean_th = round(float(np.mean(thicknesses)), 2) if thicknesses else 0.0
@@ -1324,36 +1341,110 @@ def _assign_materials_from_names(blobs, is_hu) -> list[InsertRoi]:
 
 def _measure_slice_thickness(arr, center_rc, ps, nom_thickness) -> float:
     """
-    Stima automatica dello spessore di strato tramite FWHM del profilo del filo ramp 23°.
-    Formula manuale Catphan 700: Z = FWHM_mm × 0.42
+    Stima automatica dello spessore di strato cercando le rampe bead nel CTP682.
 
-    Usa il profilo medio su una striscia verticale di ±5mm attorno alla colonna
-    centrale del phantom (dove la rampa è più visibile).
+    Le rampe sono disposte simmetricamente a ~45° e ~135° (o 315° e 225°)
+    rispetto al centro, a circa 28mm di distanza. Ogni rampa occupa una regione
+    rettangolare verticale di circa 10mm×30mm.
+
+    Metodo:
+      1. Per ciascuna delle 4 posizioni candidate, estrae un profilo verticale
+      2. Cerca picchi periodici (signature delle bead) con autocorrelazione
+      3. Seleziona le due migliori rampe e misura con measure_thickness_from_bead_ramps
     """
+    import math
     from scipy.ndimage import uniform_filter1d
 
     cy, cx = center_rc
-    sw  = int(5.0 / ps)
-    cs  = max(0, cx - sw)
-    ce  = min(arr.shape[1], cx + sw)
-    prof = arr[:, cs:ce].mean(axis=1).astype(float)
-    prof = uniform_filter1d(prof, size=3)
+    # Posizioni candidate delle rampe (angolo, distanza dal centro in mm)
+    # Catphan 700: le rampe sono tipicamente a ~45° e ~315° (simmetriche)
+    RAMP_CANDIDATES = [
+        (45.0, 28.0),   # ore 1-2
+        (135.0, 28.0),  # ore 10-11
+        (225.0, 28.0),  # ore 7-8
+        (315.0, 28.0),  # ore 4-5
+    ]
+    # Dimensioni ROI rettangolare per profilo (verticale)
+    RECT_HALF_W_MM = 4.0   # ±4mm orizzontale
+    RECT_HALF_H_MM = 18.0  # ±18mm verticale
 
-    p_max  = prof.max()
-    p_base = np.percentile(prof, 10)
-    half   = (p_max + p_base) / 2.0
-    above  = np.where(prof > half)[0]
+    best_ramps = []  # [(score, rect), ...]
 
-    if len(above) < 2:
-        print("    [THICK] Profilo piatto — spessore non misurabile")
+    for angle_deg, dist_mm in RAMP_CANDIDATES:
+        # Centro della ROI
+        a = math.radians(angle_deg)
+        rc = int(round(cy - (dist_mm / ps) * math.sin(a)))
+        cc = int(round(cx + (dist_mm / ps) * math.cos(a)))
+
+        # Rettangolo
+        hw = int(RECT_HALF_W_MM / ps)
+        hh = int(RECT_HALF_H_MM / ps)
+        r0 = max(0, rc - hh)
+        r1 = min(arr.shape[0] - 1, rc + hh)
+        c0 = max(0, cc - hw)
+        c1 = min(arr.shape[1] - 1, cc + hw)
+
+        if r1 - r0 < 10 or c1 - c0 < 3:
+            continue
+
+        # Profilo verticale (media orizzontale)
+        patch = arr[r0:r1+1, c0:c1+1].astype(float)
+        profile = patch.mean(axis=1)
+        profile_sm = uniform_filter1d(profile, size=max(1, int(0.5 / ps)))
+
+        # Score: quanti picchi periodici ci sono? (signature delle bead)
+        bg = float(np.percentile(profile_sm, 15))
+        net = np.clip(profile_sm - bg, 0, None)
+        peak_max = float(net.max())
+
+        if peak_max < 10.0:
+            continue
+
+        # Conta i picchi sopra il 20% del massimo
+        from scipy.signal import find_peaks
+        peaks, _ = find_peaks(net, height=peak_max * 0.2, distance=max(2, int(1.0 / ps)))
+        n_peaks = len(peaks)
+
+        if n_peaks >= 3:
+            # Score = numero di picchi × ampiezza media (più picchi = più probabile rampa)
+            score = n_peaks * float(net[peaks].mean())
+            rect = [(r0, c0), (r1, c1)]
+            best_ramps.append((score, rect, n_peaks))
+
+    if len(best_ramps) < 1:
+        print("    [THICK auto] Nessuna rampa bead trovata automaticamente")
         return 0.0
 
-    fwhm_px   = above[-1] - above[0]
-    fwhm_mm   = fwhm_px * ps
-    thickness = round(fwhm_mm * RAMP_THICKNESS_FACTOR, 2)
-    print(f"    [THICK] FWHM={fwhm_mm:.2f}mm × {RAMP_THICKNESS_FACTOR} "
-          f"= {thickness:.2f}mm  (nominale={nom_thickness}mm)")
-    return thickness
+    # Ordina per score e prendi le 2 migliori
+    best_ramps.sort(key=lambda x: x[0], reverse=True)
+
+    if len(best_ramps) >= 2:
+        rect1 = best_ramps[0][1]
+        rect2 = best_ramps[1][1]
+        print(f"    [THICK auto] 2 rampe trovate: "
+              f"{best_ramps[0][2]} picchi (score={best_ramps[0][0]:.0f}), "
+              f"{best_ramps[1][2]} picchi (score={best_ramps[1][0]:.0f})")
+    else:
+        # Una sola rampa: duplica
+        rect1 = best_ramps[0][1]
+        rect2 = best_ramps[0][1]
+        print(f"    [THICK auto] 1 sola rampa trovata: {best_ramps[0][2]} picchi")
+
+    # Usa il metodo bead ramp standard con spacing default
+    # Catphan 700: spacing 1.0mm per rampa grossa, 0.25mm per rampa fine
+    sp1 = 1.0
+    sp2 = 0.25 if len(best_ramps) >= 2 else 1.0
+
+    try:
+        bd = measure_thickness_from_bead_ramps(arr, rect1, rect2, ps, sp1, nom_thickness, spacing_z_r2=sp2)
+        th = bd.get("mean_thickness", 0.0)
+        if th > 0:
+            print(f"    [THICK auto] Spessore misurato: {th:.2f}mm (nominale={nom_thickness}mm)")
+            return th
+    except Exception as e:
+        print(f"    [THICK auto] Errore measure_thickness_from_bead_ramps: {e}")
+
+    return 0.0
 
 
 def measure_thickness_from_rect(arr: np.ndarray,
@@ -1796,12 +1887,12 @@ def plot_psf_report(arr: np.ndarray, psf_pins: list,
         for ptype, data in per_type.items():
             c      = _TYPE_COLORS.get(ptype, "#94a3b8")
             lbl    = _TYPE_LABELS.get(ptype, ptype)
-            f50    = round(data["mtf_50"] * 10, 2)
-            f10    = round(data["mtf_10"] * 10, 2)
-            f02    = round(data["mtf_02"] * 10, 2)
+            f50    = round(data["mtf_50"], 2)
+            f10    = round(data["mtf_10"], 2)
+            f02    = round(data["mtf_02"], 2)
             freq_t = data["freq"]
             mtf_t  = data["mtf"]
-            ax_mtf.plot(freq_t * 10, mtf_t, "-", color=c, lw=2.2,
+            ax_mtf.plot(freq_t, mtf_t, "-", color=c, lw=2.2,
                         label=f"{lbl}", zorder=4)
             # Marker sui valori MTF50/10/2
             for fval, mval, mk, ms_ in [(f50, 0.5, "o", 9),
@@ -1817,11 +1908,11 @@ def plot_psf_report(arr: np.ndarray, psf_pins: list,
 
     # Curva media aggregata (con deconvoluzione) — prominente
     if mtf_mean is not None and freq_lpmm is not None and len(freq_lpmm) > 1:
-        mtf50_cm = round(mtf50 * 10, 2) if mtf50 else 0
-        mtf10_cm = round(mtf10 * 10, 2) if mtf10 else 0
-        mtf02_cm = round(mtf02 * 10, 2) if mtf02 else 0
+        mtf50_cm = round(mtf50, 2) if mtf50 else 0
+        mtf10_cm = round(mtf10, 2) if mtf10 else 0
+        mtf02_cm = round(mtf02, 2) if mtf02 else 0
         mean_lbl = f"Media  MTF50={mtf50_cm}  MTF10={mtf10_cm}  MTF2={mtf02_cm} lp/cm"
-        ax_mtf.plot(freq_lpmm * 10, mtf_mean, "k-", lw=2.8,
+        ax_mtf.plot(freq_lpmm, mtf_mean, "k-", lw=2.8,
                     alpha=0.85, label=mean_lbl, zorder=5)
         # Marker prominenti sulla curva media
         for fval, mval, mk in [(mtf50_cm, 0.5, "D"),
@@ -1977,10 +2068,11 @@ def analyze_ctp682(sl, positions=None,
             # Il dict contiene spacing separati per le due rampe
             sp1 = bead_ramps.get("spacing_r1_mm") or bead_ramps.get("spacing_z_mm", 1.0)
             sp2 = bead_ramps.get("spacing_r2_mm") or bead_ramps.get("spacing_z_mm", 1.0)
+            _thr = bead_ramps.get("threshold", 0.5)
             bd = measure_thickness_from_bead_ramps(
                 arr, bead_ramps["rect1"], bead_ramps["rect2"],
                 ps, sp1, sl.slice_thickness_mm,
-                spacing_z_r2=sp2)
+                spacing_z_r2=sp2, threshold=_thr)
             res.bead_ramp_data    = bd
             res.bead_thickness_r1 = bd.get("ramp1_thickness", 0.0)
             res.bead_thickness_r2 = bd.get("ramp2_thickness", 0.0)

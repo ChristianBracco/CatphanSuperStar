@@ -38,6 +38,10 @@
       <button class="step-btn" data-step="5">
         <span class="step-num">5</span> Report
       </button>
+      <span class="step-sep">›</span>
+      <button class="step-btn" data-step="6">
+        <span class="step-num">6</span> Trend
+      </button>
     </nav>
 
     <div class="toolbar-right">
@@ -210,6 +214,35 @@
       <div id="report-container" class="report-container"></div>
     </section>
 
+    <!-- ── STEP 6: Trend ──────────────────────────────────────────────── -->
+    <section id="step-6" class="step-panel">
+      <div class="panel-header">
+        <h2>📈 Trend Storico QC</h2>
+        <div class="panel-actions">
+          <button id="btn-trend-load" class="btn btn-secondary">🔄 Aggiorna</button>
+        </div>
+      </div>
+
+      <div class="trend-controls" style="display:flex;gap:12px;flex-wrap:wrap;margin-bottom:16px;">
+        <select id="trend-app-select" class="input-select" style="min-width:250px;">
+          <option value="">— Seleziona apparecchiatura —</option>
+        </select>
+        <select id="trend-param-select" class="input-select" style="min-width:200px;" disabled>
+          <option value="">— Seleziona parametro —</option>
+        </select>
+        <button id="btn-trend-export-png" class="btn btn-secondary btn-sm">📷 PNG</button>
+        <button id="btn-trend-export-csv" class="btn btn-secondary btn-sm">📊 CSV</button>
+      </div>
+
+      <div id="trend-status" style="font-size:12px;color:var(--text-muted);margin-bottom:8px;"></div>
+
+      <div style="position:relative;height:350px;margin-bottom:16px;">
+        <canvas id="trend-chart"></canvas>
+      </div>
+
+      <div id="trend-table"></div>
+    </section>
+
   </main>
 
   <!-- ═══════════════════════════════════════════════════════════════════════
@@ -223,15 +256,18 @@
   </footer>
 
   <!-- Scripts (cache-bust with version) -->
-  <script src="js/api.js?v=10"></script>
-  <script src="js/state.js?v=10"></script>
-  <script src="js/ui.js?v=10"></script>
-  <script src="js/step1-load.js?v=10"></script>
-  <script src="js/step2-slices.js?v=10"></script>
-  <script src="js/step3-info.js?v=10"></script>
-  <script src="js/step4-analysis.js?v=10"></script>
-  <script src="js/charts.js?v=10"></script>
-  <script src="js/step5-report.js?v=10"></script>
-  <script src="js/app.js?v=10"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-annotation@3.0.1/dist/chartjs-plugin-annotation.min.js"></script>
+  <script src="js/api.js?v=14"></script>
+  <script src="js/state.js?v=12"></script>
+  <script src="js/ui.js?v=12"></script>
+  <script src="js/step1-load.js?v=12"></script>
+  <script src="js/step2-slices.js?v=12"></script>
+  <script src="js/step3-info.js?v=12"></script>
+  <script src="js/step4-analysis.js?v=24"></script>
+  <script src="js/charts.js?v=12"></script>
+  <script src="js/step5-report.js?v=21"></script>
+  <script src="js/step6-trend.js?v=12"></script>
+  <script src="js/app.js?v=12"></script>
 </body>
 </html>

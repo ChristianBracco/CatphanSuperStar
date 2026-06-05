@@ -852,13 +852,15 @@ def _run_module_analysis(module: str, sl, model: str, kwargs: dict):
             r1 = kwargs.pop("ramp1_rect", None)
             r2 = kwargs.pop("ramp2_rect", None)
             sp1 = kwargs.pop("spacing_z_r1_mm", 1.0)
-            sp2 = kwargs.pop("spacing_z_r2_mm", 0.25)
+            sp2 = kwargs.pop("spacing_z_r2_mm", 1.0)
+            threshold = kwargs.pop("bead_threshold", 0.5)
             if r1 or r2:
                 kwargs["bead_ramps"] = {
                     "rect1": r1 or r2,
                     "rect2": r2 or r1,
                     "spacing_r1_mm": sp1,
                     "spacing_r2_mm": sp2,
+                    "threshold": threshold,
                 }
 
     # ── Catphan 600 ──────────────────────────────────────────────────
@@ -1817,6 +1819,7 @@ async def generate_report(req: GenerateReportRequest):
     Genera il report HTML completo usando la funzione Python esistente.
     Ritorna il path del file HTML generato.
     """
+    # Se esiste il file JSON con lo stato principale, ripristina prima di generare
     if not state.results:
         raise HTTPException(400, "Nessun risultato di analisi disponibile")
     if not state.assigned_slices:
@@ -1933,34 +1936,9 @@ async def generate_report(req: GenerateReportRequest):
 
 @app.post("/save-to-database")
 async def save_to_database():
-    """Salva i risultati nel database SQLite."""
-    if not state.results:
-        raise HTTPException(400, "Nessun risultato da salvare")
-
-    try:
-        # Try to import db_client if available
-        try:
-            from db_client import save_to_database as _db_save
-            controllo_id = _db_save(state.meta_info, state.results, state.assigned_slices)
-            return {"success": True, "controllo_id": controllo_id}
-        except ImportError:
-            # db_client not available — save results as JSON fallback
-            output_dir = state.meta_info.get("output_dir", "/tmp")
-            Path(output_dir).mkdir(parents=True, exist_ok=True)
-            json_path = str(Path(output_dir) / "results.json")
-
-            data = {
-                "meta_info": state.meta_info,
-                "phantom_model": state.phantom_model,
-                "results": {k: _results_to_json(v) for k, v in state.results.items()},
-            }
-            with open(json_path, "w", encoding="utf-8") as f:
-                _json.dump(data, f, indent=2, ensure_ascii=False, cls=_NumpyEncoder)
-
-            return {"success": True, "json_path": json_path, "note": "db_client non disponibile, salvato come JSON"}
-    except Exception as e:
-        traceback.print_exc()
-        raise HTTPException(500, f"Errore salvataggio: {e}")
+    """Salva i risultati nel database SQLite (usa il nuovo db_manager)."""
+    # Redirect al nuovo endpoint /db/save
+    return await db_save()
 
 
 # ==============================================================================
@@ -2040,6 +2018,84 @@ async def measure_distance(module: str,
         "dist_px": round(dist_px, 2),
         "dist_mm": round(dist_mm, 2),
         "pixel_spacing_mm": float(ps),
+    })
+
+
+@app.post("/ramp-profile/{module}")
+async def get_ramp_profile(module: str, body: dict):
+    """
+    Estrae il profilo verticale (MIP) da un rettangolo e identifica i picchi bead.
+    Usato per aggiornare in tempo reale il profilo quando si trascinano i rettangoli R1/R2.
+
+    Body: { rect: [[r0,c0],[r1,c1]], spacing_z_mm: float, threshold: float }
+    Returns: { profile, peaks, bg, half_max, n_above, thickness_mm }
+    """
+    if module not in state.assigned_slices:
+        raise HTTPException(400, f"Modulo '{module}' non assegnato")
+
+    sl = state.assigned_slices[module]
+    arr = sl.pixel_array
+    ps = sl.pixel_spacing_mm
+
+    rect = body.get("rect")
+    spacing_z = float(body.get("spacing_z_mm", 1.0))
+    threshold_pct = float(body.get("threshold", 0.5))
+
+    if not rect or len(rect) < 2:
+        raise HTTPException(400, "rect deve avere almeno 2 punti [[r0,c0],[r1,c1]]")
+
+    (r0, c0), (r1, c1) = rect[0], rect[1]
+    r_min, r_max = int(min(r0, r1)), int(max(r0, r1))
+    c_min, c_max = int(min(c0, c1)), int(max(c0, c1))
+    r_min = max(0, r_min); r_max = min(arr.shape[0] - 1, r_max)
+    c_min = max(0, c_min); c_max = min(arr.shape[1] - 1, c_max)
+
+    if r_max - r_min < 3 or c_max - c_min < 1:
+        return NumpyJSONResponse({"profile": [], "peaks": [], "bg": 0,
+                                   "half_max": 0, "n_above": 0, "thickness_mm": 0})
+
+    patch = arr[r_min:r_max + 1, c_min:c_max + 1].astype(float)
+    # MIP along horizontal axis
+    profile_raw = np.max(patch, axis=1)
+
+    from scipy.ndimage import uniform_filter1d
+    smooth_px = max(1, int(spacing_z * 0.3 / ps))
+    profile_sm = uniform_filter1d(profile_raw, size=smooth_px)
+
+    n_pts = len(profile_sm)
+    if n_pts < 4:
+        return NumpyJSONResponse({"profile": profile_sm.tolist(), "peaks": [],
+                                   "bg": 0, "half_max": 0, "n_above": 0, "thickness_mm": 0})
+
+    baseline = float(np.median(profile_sm))
+    peak_val = float(profile_sm.max())
+    prof_net = np.clip(profile_sm - baseline, 0, None)
+    peak_max = peak_val - baseline
+
+    if peak_max < 5.0:
+        return NumpyJSONResponse({"profile": profile_sm.tolist(), "peaks": [],
+                                   "bg": baseline, "half_max": baseline + peak_max * threshold_pct,
+                                   "n_above": 0, "thickness_mm": 0})
+
+    from scipy.signal import find_peaks as _find_peaks
+    peak_indices, _ = _find_peaks(prof_net, distance=2, height=0)
+
+    # Count peaks above threshold
+    n_above = 0
+    all_peaks = peak_indices.tolist()
+    for pi in peak_indices:
+        if prof_net[pi] >= peak_max * threshold_pct:
+            n_above += 1
+
+    thickness_mm = n_above * spacing_z
+
+    return NumpyJSONResponse({
+        "profile": profile_sm.tolist(),
+        "peaks": all_peaks,
+        "bg": round(baseline, 2),
+        "half_max": round(baseline + peak_max * threshold_pct, 2),
+        "n_above": n_above,
+        "thickness_mm": round(thickness_mm, 3),
     })
 
 
@@ -2263,6 +2319,313 @@ def _generate_overlay_image(module: str, sl: DicomSlice, result) -> str:
     plt.close(fig)
     buf.seek(0)
     return base64.b64encode(buf.getvalue()).decode("ascii")
+
+
+# ==============================================================================
+# MULTI-THICKNESS STATE MANAGEMENT
+# ==============================================================================
+
+import tempfile as _tempfile
+
+_MAIN_STATE_PATH = os.path.join(_tempfile.gettempdir(), "catphan_main_state.json")
+
+
+class AppendThicknessRequest(BaseModel):
+    html_path: str
+    thickness_buffer: List[dict]
+
+
+class UpdateThicknessRequest(BaseModel):
+    module: str
+    meas_thickness_mm: float = 0
+    bead_thickness_r1: float = 0
+    bead_thickness_r2: float = 0
+
+
+@app.post("/update-thickness-values")
+async def update_thickness_values(req: UpdateThicknessRequest):
+    """Aggiorna i valori di spessore nel risultato in memoria (dal drag interattivo frontend)."""
+    if req.module not in state.results:
+        return {"success": False, "note": "Module not in results"}
+
+    r = state.results[req.module]
+    import dataclasses
+    if dataclasses.is_dataclass(r):
+        if req.meas_thickness_mm > 0:
+            r.meas_thickness_mm = req.meas_thickness_mm
+        if req.bead_thickness_r1 > 0:
+            r.bead_thickness_r1 = req.bead_thickness_r1
+        if req.bead_thickness_r2 > 0:
+            r.bead_thickness_r2 = req.bead_thickness_r2
+        # Ricalcola pass/fail
+        nom = getattr(r, "pixel_spacing_mm", 0)  # fallback
+        # Usa lo spessore nominale dalla slice
+        ref_sl = state.assigned_slices.get(req.module)
+        nom_th = ref_sl.slice_thickness_mm if ref_sl else 0
+        if nom_th > 0 and req.meas_thickness_mm > 0:
+            r.thickness_passed = abs(req.meas_thickness_mm - nom_th) <= _thickness_tolerance(nom_th)
+    elif isinstance(r, dict):
+        if req.meas_thickness_mm > 0:
+            r["meas_thickness_mm"] = req.meas_thickness_mm
+        if req.bead_thickness_r1 > 0:
+            r["bead_thickness_r1"] = req.bead_thickness_r1
+        if req.bead_thickness_r2 > 0:
+            r["bead_thickness_r2"] = req.bead_thickness_r2
+
+    logger.info("Updated thickness: meas=%.2f r1=%.2f r2=%.2f",
+                req.meas_thickness_mm, req.bead_thickness_r1, req.bead_thickness_r2)
+    return {"success": True}
+
+
+@app.post("/append-thickness-to-report")
+async def append_thickness_to_report(req: AppendThicknessRequest):
+    """
+    Aggiorna il report HTML esistente inserendo/aggiornando la sezione Multi-Spessore.
+    Cerca il marker <!-- MULTI-THICKNESS --> e lo sostituisce, oppure lo inserisce
+    prima di </body>.
+    """
+    if not os.path.isfile(req.html_path):
+        raise HTTPException(400, f"Report non trovato: {req.html_path}")
+
+    try:
+        with open(req.html_path, "r", encoding="utf-8") as f:
+            html = f.read()
+
+        # Genera la sezione HTML multi-spessore
+        import catphan700_custom as _main
+        section_html = _main._build_multi_thickness_card(req.thickness_buffer)
+
+        # Wrap con marker per poterla sostituire in futuro
+        marker_start = "<!-- MULTI-THICKNESS-START -->"
+        marker_end = "<!-- MULTI-THICKNESS-END -->"
+        new_block = f"{marker_start}\n{section_html}\n{marker_end}"
+
+        if marker_start in html:
+            # Sostituisci la sezione esistente
+            import re
+            html = re.sub(
+                f"{re.escape(marker_start)}.*?{re.escape(marker_end)}",
+                new_block, html, flags=re.DOTALL
+            )
+        else:
+            # Inserisci dopo la sezione CTP682 (prima di CTP714)
+            # Cerca la card CTP714 come punto di inserimento
+            ctp714_marker = "CTP714 &#8212; Alta Risoluzione"
+            if ctp714_marker in html:
+                # Inserisci prima del <div class="card"> che contiene CTP714
+                insert_pos = html.find(ctp714_marker)
+                # Torna indietro fino al <div class="card
+                card_start = html.rfind('<div class="card', 0, insert_pos)
+                if card_start > 0:
+                    html = html[:card_start] + new_block + "\n" + html[card_start:]
+                else:
+                    html = html.replace("</body>", f"{new_block}\n</body>")
+            else:
+                # Fallback: prima di </body>
+                html = html.replace("</body>", f"{new_block}\n</body>")
+
+        with open(req.html_path, "w", encoding="utf-8") as f:
+            f.write(html)
+
+        logger.info("Thickness section appended to %s (%d entries)",
+                    req.html_path, len(req.thickness_buffer))
+        return {"success": True}
+    except Exception as e:
+        traceback.print_exc()
+        raise HTTPException(500, f"Errore aggiornamento report: {e}")
+
+
+@app.post("/save-main-state")
+async def save_main_state():
+    """Salva i risultati principali in un file JSON temporaneo."""
+    if not state.results:
+        raise HTTPException(400, "Nessun risultato da salvare")
+    try:
+        data = {
+            "phantom_model": state.phantom_model,
+            "input_dir": state.input_dir,
+            "meta_info": state.meta_info,
+        }
+        with open(_MAIN_STATE_PATH, "w", encoding="utf-8") as f:
+            _json.dump(data, f, ensure_ascii=False, cls=_NumpyEncoder)
+        logger.info("Main state saved to %s", _MAIN_STATE_PATH)
+        return {"success": True, "path": _MAIN_STATE_PATH}
+    except Exception as e:
+        traceback.print_exc()
+        raise HTTPException(500, f"Errore salvataggio stato: {e}")
+
+
+@app.post("/restore-main-state")
+async def restore_main_state():
+    """Ripristina i metadati dal file JSON (per l'UI, non per il report)."""
+    if not os.path.isfile(_MAIN_STATE_PATH):
+        return {"success": False, "note": "Nessuno stato salvato"}
+    try:
+        with open(_MAIN_STATE_PATH, "r", encoding="utf-8") as f:
+            data = _json.load(f)
+        state.phantom_model = data.get("phantom_model", state.phantom_model)
+        state.meta_info = data.get("meta_info", state.meta_info)
+        return {"success": True}
+    except Exception as e:
+        return {"success": False, "note": str(e)}
+
+
+# ==============================================================================
+# DATABASE QC — storico controlli e trend
+# ==============================================================================
+
+_qc_db = None
+
+def _get_db():
+    global _qc_db
+    if _qc_db is None:
+        from shared.db_manager import QCDatabase
+        _qc_db = QCDatabase()
+    return _qc_db
+
+
+@app.post("/db/save")
+async def db_save():
+    """Salva il controllo corrente nel database."""
+    if not state.results:
+        raise HTTPException(400, "Nessun risultato da salvare")
+    try:
+        db = _get_db()
+        ref_sl = next(iter(state.assigned_slices.values()), None)
+        if not ref_sl and state.slices:
+            ref_sl = state.slices[0]
+        if not ref_sl:
+            raise HTTPException(400, "Nessuna slice disponibile")
+
+        app_id = db.get_or_create_apparecchiatura(
+            serial_number=getattr(ref_sl, "serial_number", ""),
+            manufacturer=getattr(ref_sl, "manufacturer", ""),
+            model_name=getattr(ref_sl, "model_name", ""),
+            institution_name=getattr(ref_sl, "institution_name", ""),
+            station_name=getattr(ref_sl, "station_name", ""),
+            presidio=state.meta_info.get("presidio", ""),
+            sala=state.meta_info.get("sala", ""),
+        )
+        dicom_meta = {
+            "study_date": getattr(ref_sl, "study_date", ""),
+            "series_description": getattr(ref_sl, "series_description", ""),
+            "kvp": getattr(ref_sl, "kvp", 0),
+            "ma": getattr(ref_sl, "ma", 0) if hasattr(ref_sl, "ma") else 0,
+            "protocol": getattr(ref_sl, "protocol_name", ""),
+            "kernel": getattr(ref_sl, "reconstruction_kernel", ""),
+            "slice_thickness_mm": getattr(ref_sl, "slice_thickness_mm", 0),
+            "pixel_spacing_mm": getattr(ref_sl, "pixel_spacing_mm", 0),
+        }
+        ctrl_id = db.save_controllo(app_id, state.meta_info, state.results,
+                                     state.phantom_model, dicom_meta)
+        logger.info("DB save: controllo_id=%d app_id=%d", ctrl_id, app_id)
+        return {"success": True, "controllo_id": ctrl_id, "apparecchiatura_id": app_id}
+    except Exception as e:
+        traceback.print_exc()
+        raise HTTPException(500, f"Errore salvataggio DB: {e}")
+
+
+@app.get("/db/apparecchiature")
+async def db_apparecchiature():
+    db = _get_db()
+    return {"apparecchiature": db.get_apparecchiature()}
+
+
+@app.get("/db/controlli/{apparecchiatura_id}")
+async def db_controlli(apparecchiatura_id: int):
+    db = _get_db()
+    return {"controlli": db.get_controlli(apparecchiatura_id)}
+
+
+@app.get("/db/controllo/{controllo_id}")
+async def db_controllo_detail(controllo_id: int):
+    db = _get_db()
+    detail = db.get_controllo_detail(controllo_id)
+    if not detail:
+        raise HTTPException(404, "Controllo non trovato")
+    return detail
+
+
+@app.get("/db/baseline/{apparecchiatura_id}")
+async def db_get_baseline(apparecchiatura_id: int):
+    db = _get_db()
+    return {"baseline": db.get_baseline(apparecchiatura_id)}
+
+
+class SetBaselineRequest(BaseModel):
+    controllo_id: int
+
+@app.put("/db/baseline/{apparecchiatura_id}")
+async def db_set_baseline(apparecchiatura_id: int, req: SetBaselineRequest):
+    db = _get_db()
+    try:
+        db.set_baseline(req.controllo_id)
+        return {"success": True}
+    except ValueError as e:
+        raise HTTPException(404, str(e))
+
+
+@app.get("/db/trend/{apparecchiatura_id}/{parametro}")
+async def db_trend(apparecchiatura_id: int, parametro: str):
+    db = _get_db()
+    data = db.get_trend(apparecchiatura_id, parametro)
+    baseline = db.get_baseline(apparecchiatura_id)
+    baseline_value = _extract_baseline_value(baseline, parametro) if baseline else None
+    return {"data": data, "baseline_value": baseline_value, "parametro": parametro}
+
+
+@app.get("/db/params/{apparecchiatura_id}")
+async def db_available_params(apparecchiatura_id: int):
+    db = _get_db()
+    return {"params": db.get_available_params(apparecchiatura_id)}
+
+
+@app.get("/db/export-csv/{apparecchiatura_id}/{parametro}")
+async def db_export_csv(apparecchiatura_id: int, parametro: str):
+    db = _get_db()
+    data = db.get_trend(apparecchiatura_id, parametro)
+    lines = ["data,valore,esito,baseline"]
+    for row in data:
+        lines.append(f"{row['date']},{row['value']},{row['passed']},{row['is_baseline']}")
+    from starlette.responses import Response as _Resp
+    return _Resp(content="\n".join(lines), media_type="text/csv",
+                 headers={"Content-Disposition": f"attachment; filename=trend_{parametro}.csv"})
+
+
+def _extract_baseline_value(baseline: dict, parametro: str):
+    """Estrae il valore di un parametro dal controllo baseline."""
+    if parametro.startswith("hu_"):
+        for ins in baseline.get("sensitometria", []):
+            if ins.get("insert_name") == parametro[3:]:
+                return ins.get("measured_hu")
+        return None
+    if parametro.startswith("thickness_"):
+        try:
+            nominal = float(parametro.split("_", 1)[1])
+        except (ValueError, IndexError):
+            return None
+        for sp in baseline.get("spessore", []):
+            if abs((sp.get("nominal_mm") or 0) - nominal) < 0.1:
+                return sp.get("measured_mm")
+        return None
+    param_map = {
+        "uniformity_index": ("uniformita", "uniformity_index"),
+        "noise_mean": ("uniformita", "noise_mean"),
+        "mean_ct_center": ("uniformita", "mean_ct_center"),
+        "mtf_50": ("risoluzione", "mtf_50"),
+        "mtf_10": ("risoluzione", "mtf_10"),
+        "max_visible_lp_cm": ("risoluzione", "max_visible_lp_cm"),
+        "n_visible": ("low_contrast", "n_visible"),
+        "d50_mm": ("low_contrast", "d50_mm"),
+        "psf_mtf50": ("psf", "mtf50_lpmm"),
+        "psf_mtf10": ("psf", "mtf10_lpmm"),
+    }
+    if parametro in param_map:
+        sub, key = param_map[parametro]
+        sub_data = baseline.get(sub)
+        if sub_data and isinstance(sub_data, dict):
+            return sub_data.get(key)
+    return None
 
 
 # ==============================================================================

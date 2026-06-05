@@ -12,6 +12,7 @@
   Step3.init();
   Step4.init();
   Step5.init();
+  Step6.init();
 
   // Theme toggle
   const themeBtn = document.getElementById("btn-theme-toggle");
@@ -60,9 +61,10 @@
   document.querySelectorAll(".step-btn").forEach(btn => {
     btn.addEventListener("click", () => {
       const step = parseInt(btn.dataset.step);
-      // Only allow navigating to completed steps or current
-      if (step <= AppState.currentStep) {
+      // Step 6 (Trend) è sempre accessibile, gli altri solo se completati
+      if (step === 6 || step <= AppState.currentStep) {
         UI.showStep(step);
+        if (step === 6) Step6.setup();
       }
     });
   });

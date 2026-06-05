@@ -152,6 +152,14 @@ previewRoi(module, wl = null, ww = null) {
     return this.post("/save-to-database", {});
   },
 
+  saveMainState() {
+    return this.post("/save-main-state", {});
+  },
+
+  restoreMainState() {
+    return this.post("/restore-main-state", {});
+  },
+
   // ── Multi-Thickness endpoints ─────────────────────────────────────────
 
   loadAdditionalSeries(inputDir) {
@@ -191,5 +199,13 @@ previewRoi(module, wl = null, ww = null) {
 
   getRoiPositions(module) {
     return this.get(`/roi-positions/${module}`);
+  },
+
+  getRampProfile(module, rect, spacingZMm = 1.0, threshold = 0.5) {
+    return this.post(`/ramp-profile/${module}`, {
+      rect,
+      spacing_z_mm: spacingZMm,
+      threshold,
+    });
   },
 };

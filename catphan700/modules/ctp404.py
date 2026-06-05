@@ -1628,12 +1628,12 @@ def plot_psf_report(arr: np.ndarray, psf_pins: list,
         for ptype, data in per_type.items():
             c      = _TYPE_COLORS.get(ptype, "#94a3b8")
             lbl    = _TYPE_LABELS.get(ptype, ptype)
-            f50    = round(data["mtf_50"] * 10, 2)
-            f10    = round(data["mtf_10"] * 10, 2)
-            f02    = round(data["mtf_02"] * 10, 2)
+            f50    = round(data["mtf_50"], 2)
+            f10    = round(data["mtf_10"], 2)
+            f02    = round(data["mtf_02"], 2)
             freq_t = data["freq"]
             mtf_t  = data["mtf"]
-            ax_mtf.plot(freq_t * 10, mtf_t, "-", color=c, lw=2.2,
+            ax_mtf.plot(freq_t, mtf_t, "-", color=c, lw=2.2,
                         label=f"{lbl}", zorder=4)
             # Marker sui valori MTF50/10/2
             for fval, mval, mk, ms_ in [(f50, 0.5, "o", 9),
@@ -1649,11 +1649,11 @@ def plot_psf_report(arr: np.ndarray, psf_pins: list,
 
     # Curva media aggregata (con deconvoluzione) — prominente
     if mtf_mean is not None and freq_lpmm is not None and len(freq_lpmm) > 1:
-        mtf50_cm = round(mtf50 * 10, 2) if mtf50 else 0
-        mtf10_cm = round(mtf10 * 10, 2) if mtf10 else 0
-        mtf02_cm = round(mtf02 * 10, 2) if mtf02 else 0
+        mtf50_cm = round(mtf50, 2) if mtf50 else 0
+        mtf10_cm = round(mtf10, 2) if mtf10 else 0
+        mtf02_cm = round(mtf02, 2) if mtf02 else 0
         mean_lbl = f"Media  MTF50={mtf50_cm}  MTF10={mtf10_cm}  MTF2={mtf02_cm} lp/cm"
-        ax_mtf.plot(freq_lpmm * 10, mtf_mean, "k-", lw=2.8,
+        ax_mtf.plot(freq_lpmm, mtf_mean, "k-", lw=2.8,
                     alpha=0.85, label=mean_lbl, zorder=5)
         # Marker prominenti sulla curva media
         for fval, mval, mk in [(mtf50_cm, 0.5, "D"),

@@ -168,6 +168,8 @@ const Step4 = {
       const resp = AppState.results[mod];
       const area = document.getElementById("mod-results-area");
       if (area && resp.results) area.innerHTML = this._renderResults(mod, resp.results);
+      // Re-render ramp profile charts
+      setTimeout(() => this._renderRampProfileCharts(), 200);
       const btn = document.getElementById("btn-analyze-mod");
       if (btn) { btn.textContent = "✓ Completato"; btn.className = "btn btn-secondary"; }
       const resetBtn = document.getElementById("btn-reset-mod");
@@ -218,6 +220,7 @@ const Step4 = {
     if (roiState.ramp1Points?.length >= 2 || roiState.ramp2Points?.length >= 2) {
       kwargs.spacing_z_r1_mm = parseFloat(document.getElementById("bead-spacing")?.value || 1.0);
       kwargs.spacing_z_r2_mm = parseFloat(document.getElementById("bead-spacing-r2")?.value || 0.25);
+      kwargs.bead_threshold = parseInt(document.getElementById("bead-threshold")?.value || 50) / 100.0;
     }
     return Object.keys(kwargs).length > 0 ? kwargs : null;
   },
@@ -376,6 +379,13 @@ const Step4 = {
           Click 2 punti per definire il rettangolo rampa.
         </div>
         ${is600 ? "" : this._buildRampGuide()}
+        <div id="bead-params-panel" style="margin-bottom:8px;padding:8px;background:var(--bg-surface);border-radius:var(--radius);font-size:11px;${is600 ? 'display:none;' : ''}">
+          <div style="display:flex;gap:16px;flex-wrap:wrap;align-items:center;">
+            <label>R1 spacing: <input type="number" id="bead-spacing" value="1.0" min="0.1" max="5" step="0.1" style="width:50px;font-size:11px;text-align:center;" /> mm</label>
+            <label>R2 spacing: <input type="number" id="bead-spacing-r2" value="0.25" min="0.05" max="5" step="0.05" style="width:50px;font-size:11px;text-align:center;" /> mm</label>
+            <label>Soglia: <input type="range" id="bead-threshold" min="10" max="80" value="50" step="5" style="width:80px;" /><span id="bead-threshold-val" style="margin-left:4px;">50%</span></label>
+          </div>
+        </div>
         <div id="roi-table" style="font-size:11px;max-height:180px;overflow-y:auto;margin-bottom:8px;"></div>
         <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;">
           <button class="btn btn-xs btn-secondary" id="btn-auto-roi">⟳ Auto ROI</button>
@@ -520,6 +530,12 @@ const Step4 = {
             <input type="number" id="bead-spacing-r2" value="${AppState.phantomModel.includes('700') ? '0.25' : '0.25'}" min="0.1" max="5" step="0.05"
               style="width:60px;font-size:11px;text-align:center;" />
           </label>
+          <label style="display:flex;align-items:center;gap:8px;margin-top:6px;">
+            Soglia FWHM (%):
+            <input type="range" id="bead-threshold" min="10" max="80" value="50" step="5"
+              style="width:100px;" />
+            <span id="bead-threshold-val" style="font-size:11px;min-width:30px;">50%</span>
+          </label>
           <span class="text-muted" style="font-size:10px;margin-top:4px;display:block;">
             ${AppState.phantomModel.includes('700') ? 'Catphan 700: R1=1.0mm (8 bead), R2=0.25mm (23 bead)' : 'Catphan 600: R1 coarse=1.0mm (0.28mm bead), R2 fine=0.25mm (0.18mm bead)'}
           </span>
@@ -571,6 +587,12 @@ const Step4 = {
         if (persisted.rampPoints && persisted.rampPoints.length > 0) {
           this._roiState.rampPoints = [...persisted.rampPoints];
         }
+        if (persisted.ramp1Points && persisted.ramp1Points.length > 0) {
+          this._roiState.ramp1Points = [...persisted.ramp1Points];
+        }
+        if (persisted.ramp2Points && persisted.ramp2Points.length > 0) {
+          this._roiState.ramp2Points = [...persisted.ramp2Points];
+        }
         if (persisted.rotationDeg !== undefined) {
           this._roiState.rotationDeg = persisted.rotationDeg;
         }
@@ -588,6 +610,10 @@ const Step4 = {
       }
       this._drawOverlay();
       this._updateRoiTable();
+      // If persisted ramp points exist, fetch live profiles
+      if ((this._roiState.ramp1Points?.length >= 2) || (this._roiState.ramp2Points?.length >= 2)) {
+        setTimeout(() => this._fetchAndRenderRampProfiles(this._roiState), 300);
+      }
     } catch (e) {
       console.warn("Failed to load ROI positions:", e);
     }
@@ -1177,9 +1203,26 @@ const Step4 = {
       return;
     }
 
-    // In ramp mode, click adds point (ramp1 or ramp2)
+    // In ramp mode, check if clicking on existing ramp rect to start drag
     if (st.mode === "ramp" || st.mode === "ramp1" || st.mode === "ramp2") {
       const targetArr = st.mode === "ramp2" ? st.ramp2Points : (st.mode === "ramp1" ? st.ramp1Points : st.rampPoints);
+      // Check if existing rect can be dragged
+      if (targetArr.length >= 2) {
+        const [r0, c0] = targetArr[0];
+        const [r1, c1] = targetArr[1];
+        const xMin = Math.min(c0, c1), xMax = Math.max(c0, c1);
+        const yMin = Math.min(r0, r1), yMax = Math.max(r0, r1);
+        // Hit test: inside the rectangle (with some margin)
+        const margin = 8;
+        if (col >= xMin - margin && col <= xMax + margin && row >= yMin - margin && row <= yMax + margin) {
+          st._rampDragging = st.mode;
+          st._rampDragStart = [row, col];
+          st._rampDragOrigPts = [targetArr[0].slice(), targetArr[1].slice()];
+          e.preventDefault();
+          return;
+        }
+      }
+      // Otherwise define new rect
       if (targetArr.length >= 2) targetArr.length = 0;
       targetArr.push([row, col]);
       this._drawOverlay();
@@ -1255,7 +1298,26 @@ const Step4 = {
 
   _onOverlayMouseMove(e) {
     const st = this._roiState;
-    if (!st || st.dragging === null) return;
+    if (!st) return;
+
+    // Handle ramp rectangle dragging
+    if (st._rampDragging) {
+      const [row, col] = this._eventToPixel(e);
+      const dr = row - st._rampDragStart[0];
+      const dc = col - st._rampDragStart[1];
+      const targetArr = st._rampDragging === "ramp2" ? st.ramp2Points :
+                        (st._rampDragging === "ramp1" ? st.ramp1Points : st.rampPoints);
+      if (targetArr.length >= 2 && st._rampDragOrigPts) {
+        targetArr[0] = [st._rampDragOrigPts[0][0] + dr, st._rampDragOrigPts[0][1] + dc];
+        targetArr[1] = [st._rampDragOrigPts[1][0] + dr, st._rampDragOrigPts[1][1] + dc];
+        this._drawOverlay();
+        // Debounced live profile update
+        this._scheduleRampProfileUpdate(st);
+      }
+      return;
+    }
+
+    if (st.dragging === null) return;
 
     const [row, col] = this._eventToPixel(e);
     st._dragMoved = true;
@@ -1290,7 +1352,20 @@ const Step4 = {
 
   _onOverlayMouseUp(e) {
     const st = this._roiState;
-    if (!st || st.dragging === null) return;
+    if (!st) return;
+
+    // Handle ramp rect drag end
+    if (st._rampDragging) {
+      st._rampDragging = null;
+      st._rampDragStart = null;
+      st._rampDragOrigPts = null;
+      // Trigger profile update and auto-analysis
+      this._fetchAndRenderRampProfiles(st);
+      this._scheduleAutoAnalysis(st.module, () => this._buildSensitometryKwargs());
+      return;
+    }
+
+    if (st.dragging === null) return;
 
     if (typeof st.dragging === "number" && !st._dragMoved) {
       // Click without drag = DELETE the ROI
@@ -1466,6 +1541,7 @@ const Step4 = {
     document.getElementById("btn-analyze-mod")?.addEventListener("click", () => {
       const kwargs = {};
       if (this._roiState) {
+        console.log("[ANALYZE] roiState ramp1:", this._roiState.ramp1Points, "ramp2:", this._roiState.ramp2Points, "psf:", this._roiState.psfPins?.length);
         if (this._roiState.psfPins.length > 0) kwargs.psf_pins = this._roiState.psfPins;
         if (this._roiState.rampPoints.length >= 2) kwargs.ramp_rect = this._roiState.rampPoints;
         if (this._roiState.ramp1Points && this._roiState.ramp1Points.length >= 2) {
@@ -1473,6 +1549,12 @@ const Step4 = {
         }
         if (this._roiState.ramp2Points && this._roiState.ramp2Points.length >= 2) {
           kwargs.ramp2_rect = this._roiState.ramp2Points;
+        }
+        // Bead ramp parameters
+        if (kwargs.ramp1_rect || kwargs.ramp2_rect) {
+          kwargs.spacing_z_r1_mm = parseFloat(document.getElementById("bead-spacing")?.value || 1.0);
+          kwargs.spacing_z_r2_mm = parseFloat(document.getElementById("bead-spacing-r2")?.value || 0.25);
+          kwargs.bead_threshold = parseInt(document.getElementById("bead-threshold")?.value || 50) / 100.0;
         }
         if (this._roiState.rois.length > 0) {
           kwargs.roi_positions = this._roiState.rois.map(r => ({
@@ -1485,6 +1567,11 @@ const Step4 = {
         }
       }
       this._runAnalysis(mod, Object.keys(kwargs).length > 0 ? kwargs : null);
+    });
+
+    // Slider soglia bead: aggiorna label
+    document.getElementById("bead-threshold")?.addEventListener("input", (e) => {
+      document.getElementById("bead-threshold-val").textContent = `${e.target.value}%`;
     });
 
     // Reset button — undo analysis and restore interactive ROIs
@@ -1992,6 +2079,25 @@ const Step4 = {
 
         if (e.button !== 0) return;
 
+        // Check if dragging existing ramp rectangle
+        if (roiState.mode === "ramp1" || roiState.mode === "ramp2") {
+          const targetArr = roiState.mode === "ramp2" ? roiState.ramp2Points : roiState.ramp1Points;
+          if (targetArr.length >= 2) {
+            const [r0, c0] = targetArr[0];
+            const [r1, c1] = targetArr[1];
+            const xMin = Math.min(c0, c1), xMax = Math.max(c0, c1);
+            const yMin = Math.min(r0, r1), yMax = Math.max(r0, r1);
+            const margin = 8;
+            if (col >= xMin - margin && col <= xMax + margin && row >= yMin - margin && row <= yMax + margin) {
+              roiState._rampDragging = roiState.mode;
+              roiState._rampDragStart = [row, col];
+              roiState._rampDragOrigPts = [targetArr[0].slice(), targetArr[1].slice()];
+              e.preventDefault();
+              return;
+            }
+          }
+        }
+
         if (roiState.mode === "psf") {
           const pinType = document.getElementById("psf-pin-type")?.value || "bead_0.28";
           roiState.psfPins.push({ rc: [row, col], type: pinType });
@@ -2009,7 +2115,40 @@ const Step4 = {
         syncSharedState();
         this._updatePlacedItems();
         this._drawSliceThicknessOverlay(roiState);
+        // Fetch live profile after ramp placement
+        if ((roiState.mode === "ramp1" && roiState.ramp1Points.length >= 2) ||
+            (roiState.mode === "ramp2" && roiState.ramp2Points.length >= 2)) {
+          this._fetchAndRenderRampProfiles(this._roiState);
+        }
         this._scheduleAutoAnalysis(mod, () => this._buildSliceThicknessKwargs(roiState));
+      });
+
+      // Ramp drag move handler for slice thickness module
+      overlay.addEventListener("mousemove", (e) => {
+        if (!roiState._rampDragging) return;
+        const [row, col] = this._eventToPixel(e);
+        const dr = row - roiState._rampDragStart[0];
+        const dc = col - roiState._rampDragStart[1];
+        const targetArr = roiState._rampDragging === "ramp2" ? roiState.ramp2Points : roiState.ramp1Points;
+        if (targetArr.length >= 2 && roiState._rampDragOrigPts) {
+          targetArr[0] = [roiState._rampDragOrigPts[0][0] + dr, roiState._rampDragOrigPts[0][1] + dc];
+          targetArr[1] = [roiState._rampDragOrigPts[1][0] + dr, roiState._rampDragOrigPts[1][1] + dc];
+          syncSharedState();
+          this._drawSliceThicknessOverlay(roiState);
+          this._scheduleRampProfileUpdate(this._roiState);
+        }
+      });
+
+      // Ramp drag end handler for slice thickness module
+      overlay.addEventListener("mouseup", () => {
+        if (roiState._rampDragging) {
+          roiState._rampDragging = null;
+          roiState._rampDragStart = null;
+          roiState._rampDragOrigPts = null;
+          syncSharedState();
+          this._fetchAndRenderRampProfiles(this._roiState);
+          this._scheduleAutoAnalysis(mod, () => this._buildSliceThicknessKwargs(roiState));
+        }
       });
     }
 
@@ -2021,11 +2160,18 @@ const Step4 = {
       // Include bead spacing for slice thickness measurement
       const beadSpacingR1 = parseFloat(document.getElementById("bead-spacing")?.value || 1.0);
       const beadSpacingR2 = parseFloat(document.getElementById("bead-spacing-r2")?.value || 0.25);
+      const beadThreshold = parseInt(document.getElementById("bead-threshold")?.value || 50) / 100.0;
       if (roiState.ramp1Points.length >= 2 || roiState.ramp2Points.length >= 2) {
         kwargs.spacing_z_r1_mm = beadSpacingR1;
         kwargs.spacing_z_r2_mm = beadSpacingR2;
+        kwargs.bead_threshold = beadThreshold;
       }
       this._runAnalysis(mod, Object.keys(kwargs).length > 0 ? kwargs : null);
+    });
+
+    // Slider soglia: aggiorna label
+    document.getElementById("bead-threshold")?.addEventListener("input", (e) => {
+      document.getElementById("bead-threshold-val").textContent = `${e.target.value}%`;
     });
 
     // Reset button
@@ -2054,6 +2200,12 @@ const Step4 = {
       this._checkAllDone();
       UI.setStatus(`${mod.toUpperCase()} — analisi annullata`);
     });
+
+    // Initial overlay draw and profile fetch for persisted ramp points
+    this._drawSliceThicknessOverlay(roiState);
+    if (roiState.ramp1Points.length >= 2 || roiState.ramp2Points.length >= 2) {
+      setTimeout(() => this._fetchAndRenderRampProfiles(this._roiState), 300);
+    }
   },
 
   _drawSliceThicknessOverlay(roiState) {
@@ -2133,6 +2285,132 @@ const Step4 = {
     };
     drawRect(roiState.ramp1Points, "#fb923c", "R1");
     drawRect(roiState.ramp2Points, "#22d3ee", "R2");
+  },
+
+  /**
+   * Debounced live ramp profile update during drag.
+   * Fetches profiles from the backend and re-renders the profile charts inline.
+   */
+  _rampProfileTimer: null,
+  _scheduleRampProfileUpdate(st) {
+    clearTimeout(this._rampProfileTimer);
+    this._rampProfileTimer = setTimeout(() => {
+      this._fetchAndRenderRampProfiles(st);
+    }, 120);
+  },
+
+  async _fetchAndRenderRampProfiles(st) {
+    if (!st) st = this._roiState;
+    if (!st) return;
+    const mod = st.module;
+    const threshold = parseInt(document.getElementById("bead-threshold")?.value || 50) / 100.0;
+    const spacingR1 = parseFloat(document.getElementById("bead-spacing")?.value || 1.0);
+    const spacingR2 = parseFloat(document.getElementById("bead-spacing-r2")?.value || 0.25);
+
+    const ramps = [];
+    if (st.ramp1Points && st.ramp1Points.length >= 2) {
+      ramps.push({ idx: 1, rect: st.ramp1Points, spacing: spacingR1 });
+    }
+    if (st.ramp2Points && st.ramp2Points.length >= 2) {
+      ramps.push({ idx: 2, rect: st.ramp2Points, spacing: spacingR2 });
+    }
+    if (ramps.length === 0) return;
+
+    try {
+      const results = await Promise.all(ramps.map(r =>
+        API.getRampProfile(mod, r.rect, r.spacing, threshold)
+      ));
+
+      // Update existing chart elements or create new ones in the results area
+      for (let i = 0; i < ramps.length; i++) {
+        const ramp = ramps[i];
+        const data = results[i];
+        if (!data || !data.profile || data.profile.length < 5) continue;
+
+        const chartEl = document.getElementById(`ramp-profile-${ramp.idx}`);
+        if (chartEl) {
+          // Update the data attributes and re-render the chart
+          chartEl.dataset.profile = JSON.stringify(data.profile);
+          chartEl.dataset.peaks = JSON.stringify(data.peaks || []);
+          chartEl.dataset.bg = data.bg || 0;
+          chartEl.dataset.halfmax = data.half_max || 0;
+          chartEl.dataset.label = `Rampa ${ramp.idx}`;
+          chartEl.dataset.spacing = ramp.spacing;
+        } else {
+          // No existing chart element — create a temporary one in results area
+          const area = document.getElementById("mod-results-area");
+          if (!area) continue;
+          let container = document.getElementById(`ramp-live-container-${ramp.idx}`);
+          if (!container) {
+            container = document.createElement("div");
+            container.id = `ramp-live-container-${ramp.idx}`;
+            container.style.cssText = "margin:6px 0;";
+            area.appendChild(container);
+          }
+          container.innerHTML = `<div class="ramp-profile-chart" id="ramp-profile-${ramp.idx}"
+            data-profile='${JSON.stringify(data.profile)}'
+            data-peaks='${JSON.stringify(data.peaks || [])}'
+            data-bg='${data.bg || 0}' data-halfmax='${data.half_max || 0}'
+            data-label="Rampa ${ramp.idx}" data-spacing="${ramp.spacing}"
+            style="height:130px;background:var(--bg-surface);border-radius:var(--radius-sm);padding:4px;"></div>`;
+        }
+      }
+
+      // Re-render profile charts
+      this._renderRampProfileCharts();
+
+      // Update live thickness display
+      const thicknesses = results.map((d, i) => ({
+        idx: ramps[i].idx,
+        thickness: d.thickness_mm || 0,
+        nAbove: d.n_above || 0,
+      }));
+      this._updateLiveThicknessFromProfiles(thicknesses);
+
+    } catch (err) {
+      console.warn("Ramp profile fetch error:", err);
+    }
+  },
+
+  _updateLiveThicknessFromProfiles(thicknesses) {
+    const rampsEl = document.getElementById("live-thickness-ramps");
+    const totalEl = document.getElementById("live-thickness-total");
+    if (!rampsEl && !totalEl) return;
+
+    let r1 = 0, r2 = 0;
+    for (const t of thicknesses) {
+      if (t.idx === 1) r1 = t.thickness;
+      if (t.idx === 2) r2 = t.thickness;
+    }
+
+    // Also read existing values from DOM for the ramp we didn't update
+    if (rampsEl) {
+      const parts = rampsEl.textContent.replace(" mm", "").split(" / ");
+      if (r1 === 0 && parts[0]) r1 = parseFloat(parts[0]) || 0;
+      if (r2 === 0 && parts[1]) r2 = parseFloat(parts[1]) || 0;
+      rampsEl.textContent = `${r1.toFixed(2)} / ${r2.toFixed(2)} mm`;
+    }
+
+    if (totalEl) {
+      const valid = [r1, r2].filter(v => v > 0);
+      const mean = valid.length > 0 ? valid.reduce((a, b) => a + b, 0) / valid.length : 0;
+      if (mean > 0) {
+        const nom = AppState.dicomMeta?.slice_thickness_mm || 0;
+        const tol = nom <= 5 ? 1.0 : nom <= 10 ? 1.5 : 2.0;
+        const passed = nom > 0 ? (Math.abs(mean - nom) <= tol) : true;
+        totalEl.textContent = `${mean.toFixed(2)} mm ${passed ? '✓' : '✗'}`;
+        totalEl.closest('.summary-row')?.classList.toggle('pass', passed);
+        totalEl.closest('.summary-row')?.classList.toggle('fail', !passed);
+
+        // Persist to AppState
+        const activeMod = this.activeTab;
+        if (activeMod && AppState.results[activeMod]?.results) {
+          AppState.results[activeMod].results.bead_thickness_r1 = r1;
+          AppState.results[activeMod].results.bead_thickness_r2 = r2;
+          AppState.results[activeMod].results.meas_thickness_mm = mean;
+        }
+      }
+    }
   },
 
   _updatePlacedItems() {
@@ -2263,6 +2541,9 @@ const Step4 = {
       const area = document.getElementById("mod-results-area");
       if (area) area.innerHTML = this._renderResults(mod, resp.results);
 
+      // Render bead ramp profile charts after DOM insertion
+      setTimeout(() => this._renderRampProfileCharts(), 200);
+
       const passed = this._modulePassedOverall(resp.results);
       this._setTabStatus(mod, passed);
       if (btn) { btn.textContent = "✓ Completato"; btn.className = "btn btn-secondary"; }
@@ -2271,6 +2552,40 @@ const Step4 = {
       if (resetBtn) resetBtn.style.display = "";
       UI.setStatus(`✓ ${mod.toUpperCase()} completato`);
       this._checkAllDone();
+
+      // Se siamo in sub-sessione multi-spessore, mostra bottone "Salva e torna al report"
+      if (AppState._mtSubSession) {
+        const mtBtn = document.createElement("button");
+        mtBtn.className = "btn btn-primary";
+        mtBtn.style.cssText = "margin-top:12px;display:block;width:100%;";
+        mtBtn.textContent = "✓ Salva spessore e torna al Report";
+        mtBtn.addEventListener("click", () => {
+          // Leggi i valori interattivi (quelli regolati con la soglia) dal DOM
+          const liveRamps = document.getElementById("live-thickness-ramps");
+          const liveTotal = document.getElementById("live-thickness-total");
+          if (liveRamps && liveTotal) {
+            const parts = liveRamps.textContent.replace(" mm", "").split(" / ");
+            const r1 = parseFloat(parts[0]) || 0;
+            const r2 = parseFloat(parts[1]) || 0;
+            const totalText = liveTotal.textContent; // "X.XX mm ✓" or "X.XX mm ✗"
+            const totalMatch = totalText.match(/([\d.]+)/);
+            const total = totalMatch ? parseFloat(totalMatch[1]) : 0;
+            // Sovrascrivi i valori nel response con quelli interattivi
+            const override = {
+              results: {
+                ...resp.results,
+                bead_thickness_r1: r1,
+                bead_thickness_r2: r2,
+                meas_thickness_mm: total,
+              }
+            };
+            Step5._mtOnSubSessionComplete(override);
+          } else {
+            Step5._mtOnSubSessionComplete(resp);
+          }
+        });
+        area?.appendChild(mtBtn);
+      }
     } catch (err) {
       if (btn) { btn.disabled = false; btn.textContent = "⚡ Riprova"; }
       document.getElementById("mod-results-area").innerHTML =
@@ -2345,11 +2660,35 @@ const Step4 = {
     if (r.meas_thickness_mm)
       html += `<div class="summary-row ${r.thickness_passed?'pass':'fail'}">
         <span class="summary-label">Spessore misurato</span>
-        <span class="summary-value">${UI.fmt(r.meas_thickness_mm,2)} mm ${r.thickness_passed ? '✓' : '✗'}</span></div>`;
+        <span class="summary-value" id="live-thickness-total">${UI.fmt(r.meas_thickness_mm,2)} mm ${r.thickness_passed ? '✓' : '✗'}</span></div>`;
     if (r.bead_thickness_r1 || r.bead_thickness_r2)
       html += `<div class="summary-row info" style="font-size:10px;opacity:0.7;">
         <span class="summary-label">  Bead Ramp 1 / Ramp 2</span>
-        <span class="summary-value">${UI.fmt(r.bead_thickness_r1,2)} / ${UI.fmt(r.bead_thickness_r2,2)} mm</span></div>`;
+        <span class="summary-value" id="live-thickness-ramps">${UI.fmt(r.bead_thickness_r1,2)} / ${UI.fmt(r.bead_thickness_r2,2)} mm</span></div>`;
+
+    // ── Grafici profilo rampe bead ──
+    if (r.bead_ramp_data) {
+      const bd = r.bead_ramp_data;
+      const spacings = [
+        parseFloat(document.getElementById("bead-spacing")?.value || 1.0),
+        parseFloat(document.getElementById("bead-spacing-r2")?.value || 0.25)
+      ];
+      for (let ri = 1; ri <= 2; ri++) {
+        const profile = bd[`ramp${ri}_profile`];
+        const peaks = bd[`ramp${ri}_peaks`];  // ALL peaks (not just above threshold)
+        const bg = bd[`ramp${ri}_bg`] || 0;
+        const halfMax = bd[`ramp${ri}_half_max`] || 0;
+        const sp = spacings[ri-1] || 1.0;
+        if (profile && profile.length > 5) {
+          html += `<div class="ramp-profile-chart" id="ramp-profile-${ri}"
+            data-profile='${JSON.stringify(profile)}'
+            data-peaks='${JSON.stringify(peaks || [])}'
+            data-bg='${bg}' data-halfmax='${halfMax}'
+            data-label="Rampa ${ri}" data-spacing="${sp}"
+            style="height:130px;margin:6px 0;background:var(--bg-surface);border-radius:var(--radius-sm);padding:4px;"></div>`;
+        }
+      }
+    }
 
     // ── Riferimenti sotto ──
     html += `<div style="margin-top:8px;padding:8px;background:var(--bg-surface);border-radius:var(--radius);font-size:11px;color:var(--text-muted);">
@@ -2365,10 +2704,10 @@ const Step4 = {
         <span class="summary-value">${r.effective_kev} keV (R²=${UI.fmt(r.eff_r_squared,4)})</span></div>`;
     if (r.psf_mtf_50 || r.psf_mtf50)
       html += `<div class="summary-row info"><span class="summary-label">MTF50 (PSF)</span>
-        <span class="summary-value">${UI.fmt(r.psf_mtf_50||r.psf_mtf50,3)} lp/mm</span></div>`;
+        <span class="summary-value">${UI.fmt(r.psf_mtf_50||r.psf_mtf50,2)} lp/cm</span></div>`;
     if (r.psf_mtf_10 || r.psf_mtf10)
       html += `<div class="summary-row info"><span class="summary-label">MTF10 (PSF)</span>
-        <span class="summary-value">${UI.fmt(r.psf_mtf_10||r.psf_mtf10,3)} lp/mm</span></div>`;
+        <span class="summary-value">${UI.fmt(r.psf_mtf_10||r.psf_mtf10,2)} lp/cm</span></div>`;
     html += `<div id="chart-mtf-psf"></div>`;
 
     // Render charts after DOM update
@@ -2528,9 +2867,9 @@ const Step4 = {
 
       html += `<h5 style="color:var(--accent-blue);margin:8px 0 4px;">PSF / MTF</h5>`;
       html += `<table class="report-summary-table" style="font-size:11px;">
-        <tr><td>MTF 50%</td><td style="font-weight:700;color:var(--accent-yellow);">${UI.fmt(mtf50,3)} lp/mm</td></tr>
-        <tr><td>MTF 10%</td><td>${UI.fmt(mtf10,3)} lp/mm</td></tr>
-        <tr><td>MTF 2%</td><td>${UI.fmt(mtf02,3)} lp/mm</td></tr>
+        <tr><td>MTF 50%</td><td style="font-weight:700;color:var(--accent-yellow);">${UI.fmt(mtf50,2)} lp/cm</td></tr>
+        <tr><td>MTF 10%</td><td>${UI.fmt(mtf10,2)} lp/cm</td></tr>
+        <tr><td>MTF 2%</td><td>${UI.fmt(mtf02,2)} lp/cm</td></tr>
         <tr><td>Esito</td><td style="color:${passed ? 'var(--accent-green)' : 'var(--accent-red)'};">${passed ? '✓ PASS' : '✗ FAIL'}</td></tr>
       </table>`;
       html += `<div id="chart-mtf-591"></div>`;
@@ -2602,5 +2941,203 @@ const Step4 = {
     if (r.passed !== undefined) return r.passed;
     if (r.max_visible_lp_cm !== undefined) return true;
     return true;
+  },
+
+  /**
+   * Renders line plots for bead ramp profiles (inline Canvas) with draggable threshold.
+   * Called after analysis results are inserted into DOM.
+   */
+  _renderRampProfileCharts() {
+    const charts = document.querySelectorAll(".ramp-profile-chart");
+    console.log("[RAMP CHARTS] Found", charts.length, "chart elements");
+    charts.forEach(el => {
+      try {
+        const profile = JSON.parse(el.dataset.profile || "[]");
+        const allPeaks = JSON.parse(el.dataset.peaks || "[]");
+        const bg = parseFloat(el.dataset.bg || "0");
+        const halfMax = parseFloat(el.dataset.halfmax || "0");
+        const label = el.dataset.label || "";
+        const spacing = parseFloat(el.dataset.spacing || "1.0");
+
+        if (profile.length < 5) return;
+
+        // Forza dimensioni se l'elemento non ha ancora larghezza
+        const elWidth = el.clientWidth || el.offsetWidth || 400;
+        const elHeight = el.clientHeight || el.offsetHeight || 130;
+
+        const canvas = document.createElement("canvas");
+        canvas.width = elWidth;
+        canvas.height = elHeight;
+        canvas.style.width = "100%";
+        canvas.style.height = "100%";
+        canvas.style.cursor = "ns-resize";
+        el.innerHTML = "";
+        el.appendChild(canvas);
+
+        const ctx = canvas.getContext("2d");
+        const w = canvas.width;
+        const h = canvas.height;
+        const n = profile.length;
+
+        // Profilo netto
+        const profNet = profile.map(v => Math.max(0, v - bg));
+        const peakMax = Math.max(...profNet);
+
+        // Stato locale: soglia mobile
+        let thresholdPct = 0.5; // default 50%
+        const resultLabel = document.createElement("div");
+        resultLabel.style.cssText = "font-size:11px;color:var(--accent-green);font-weight:600;margin-top:2px;text-align:center;";
+        el.appendChild(resultLabel);
+
+        function draw() {
+          const margin = { top: 16, bottom: 4, left: 4, right: 4 };
+          const plotW = w - margin.left - margin.right;
+          const plotH = h - margin.top - margin.bottom;
+          const pMin = Math.min(...profile);
+          const pMax = Math.max(...profile);
+          const range = pMax - pMin || 1;
+          const xScale = (i) => margin.left + (i / (n - 1)) * plotW;
+          const yScale = (v) => margin.top + plotH - ((v - pMin) / range) * plotH;
+
+          ctx.clearRect(0, 0, w, h);
+
+          // Baseline
+          ctx.strokeStyle = "rgba(100,116,139,0.5)";
+          ctx.setLineDash([3, 3]);
+          ctx.beginPath();
+          ctx.moveTo(margin.left, yScale(bg));
+          ctx.lineTo(w - margin.right, yScale(bg));
+          ctx.stroke();
+          ctx.setLineDash([]);
+
+          // Threshold line (draggable)
+          const threshAbs = bg + peakMax * thresholdPct;
+          ctx.strokeStyle = "rgba(251,146,60,0.9)";
+          ctx.lineWidth = 2;
+          ctx.setLineDash([5, 3]);
+          ctx.beginPath();
+          ctx.moveTo(margin.left, yScale(threshAbs));
+          ctx.lineTo(w - margin.right, yScale(threshAbs));
+          ctx.stroke();
+          ctx.setLineDash([]);
+          ctx.lineWidth = 1;
+
+          // Profile line
+          ctx.strokeStyle = "#3b82f6";
+          ctx.lineWidth = 1.5;
+          ctx.beginPath();
+          for (let i = 0; i < n; i++) {
+            const x = xScale(i);
+            const y = yScale(profile[i]);
+            if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+          }
+          ctx.stroke();
+          ctx.lineWidth = 1;
+
+          // Peak markers — only those above threshold
+          let nAbove = 0;
+          for (const pi of allPeaks) {
+            if (pi >= 0 && pi < n) {
+              const amp = profNet[pi];
+              const above = amp >= peakMax * thresholdPct;
+              if (above) nAbove++;
+              ctx.fillStyle = above ? "#ef4444" : "rgba(239,68,68,0.25)";
+              ctx.beginPath();
+              ctx.arc(xScale(pi), yScale(profile[pi]), above ? 4 : 2, 0, Math.PI * 2);
+              ctx.fill();
+            }
+          }
+
+          // Label + thickness calculation
+          const thickness = (nAbove * spacing).toFixed(2);
+          ctx.fillStyle = "#94a3b8";
+          ctx.font = "10px sans-serif";
+          ctx.fillText(`${label}: ${nAbove} bead × ${spacing}mm = ${thickness}mm  [soglia ${Math.round(thresholdPct*100)}%]`, 6, 12);
+          resultLabel.textContent = `→ ${thickness} mm`;
+
+          // Aggiorna i valori nel pannello risultati in tempo reale
+          const rampIdx = label.includes("1") ? "1" : "2";
+
+          // Aggiorna "Bead Ramp 1 / Ramp 2" nella card
+          const rampsEl = document.getElementById("live-thickness-ramps");
+          if (rampsEl) {
+            // Leggi l'altro valore dal DOM
+            const currentText = rampsEl.textContent; // "X.XX / Y.YY mm"
+            const parts = currentText.replace(" mm", "").split(" / ");
+            if (rampIdx === "1") parts[0] = thickness;
+            else parts[1] = thickness;
+            rampsEl.textContent = `${parts[0]} / ${parts[1]} mm`;
+
+            // Aggiorna anche "Spessore misurato" (media delle due rampe valide)
+            const v1 = parseFloat(parts[0]) || 0;
+            const v2 = parseFloat(parts[1]) || 0;
+            const valid = [v1, v2].filter(v => v > 0);
+            const mean = valid.length > 0 ? (valid.reduce((a, b) => a + b, 0) / valid.length) : 0;
+            const totalEl = document.getElementById("live-thickness-total");
+            if (totalEl && mean > 0) {
+              const nom = AppState.dicomMeta?.slice_thickness_mm || 0;
+              // Tolleranza adattiva AAPM TG-66
+              const tol = nom <= 5 ? 1.0 : nom <= 10 ? 1.5 : 2.0;
+              const passed = nom > 0 ? (Math.abs(mean - nom) <= tol) : true;
+              totalEl.textContent = `${mean.toFixed(2)} mm ${passed ? '✓' : '✗'}`;
+              totalEl.closest('.summary-row')?.classList.toggle('pass', passed);
+              totalEl.closest('.summary-row')?.classList.toggle('fail', !passed);
+            }
+
+            // Aggiorna AppState.results per persistenza tra step
+            const activeMod = Step4.activeTab;
+            if (activeMod && AppState.results[activeMod]?.results) {
+              AppState.results[activeMod].results.bead_thickness_r1 = v1;
+              AppState.results[activeMod].results.bead_thickness_r2 = v2;
+              if (mean > 0) AppState.results[activeMod].results.meas_thickness_mm = mean;
+            }
+          }
+        }
+
+        draw();
+
+        // Drag threshold: mousedown on canvas → track vertical movement
+        let dragging = false;
+        canvas.addEventListener("mousedown", (e) => { dragging = true; });
+        canvas.addEventListener("mousemove", (e) => {
+          if (!dragging) return;
+          const rect = canvas.getBoundingClientRect();
+          const y = e.clientY - rect.top;
+          const margin = { top: 16, bottom: 4 };
+          const plotH = h - margin.top - margin.bottom;
+          // y → value in profile space
+          const pMin = Math.min(...profile);
+          const pMax = Math.max(...profile);
+          const range = pMax - pMin || 1;
+          const val = pMin + (1 - (y - margin.top) / plotH) * range;
+          // Convert to threshold percentage
+          const netVal = val - bg;
+          const newPct = Math.max(0.05, Math.min(0.95, netVal / peakMax));
+          thresholdPct = newPct;
+          draw();
+          // Update slider if present
+          const slider = document.getElementById("bead-threshold");
+          if (slider) {
+            slider.value = Math.round(newPct * 100);
+            const valSpan = document.getElementById("bead-threshold-val");
+            if (valSpan) valSpan.textContent = `${Math.round(newPct*100)}%`;
+          }
+        });
+        canvas.addEventListener("mouseup", () => { dragging = false; });
+        canvas.addEventListener("mouseleave", () => { dragging = false; });
+
+        // Listen to slider changes too
+        const slider = document.getElementById("bead-threshold");
+        if (slider) {
+          slider.addEventListener("input", () => {
+            thresholdPct = parseInt(slider.value) / 100;
+            draw();
+          });
+        }
+
+      } catch (e) {
+        console.warn("Ramp profile chart error:", e);
+      }
+    });
   },
 };
