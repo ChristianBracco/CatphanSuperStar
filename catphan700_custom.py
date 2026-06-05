@@ -3353,7 +3353,7 @@ def _build_714_card(r714, slices, images) -> str:
     max_vis = r714.max_visible_lp_cm
 
     vis_html = (
-        f"<b style='font-size:18px;color:#d97706'>{max_vis:.0f} lp/mm</b>"
+        f"<b style='font-size:18px;color:#d97706'>{max_vis:.0f} lp/cm</b>"
         if max_vis > 0 else
         "<span style='color:#94a3b8'>— (non dichiarato)</span>"
     )
@@ -3380,7 +3380,7 @@ def _build_714_card(r714, slices, images) -> str:
     {_kv("FOV",                fov,   "mm")}
     {_kv("Filtro/Protocollo",  recon)}
     {_kv("Pixel spacing",      f"{ps:.4f}", "mm")}
-    {_kv("Freq. di Nyquist",   f"{nyquist}", "lp/mm")}
+    {_kv("Freq. di Nyquist",   f"{nyquist}", "lp/cm")}
   </div>
 
   <div style="margin-top:16px;padding:14px 20px;background:#fffbeb;
@@ -3458,8 +3458,8 @@ def _mtf_svg_inline(r682) -> str:
         L.append(f'<circle cx="{px(mtf10):.0f}" cy="{py(0.1):.0f}" r="5" fill="#dc2626"/>')
         L.append(f'<text x="{px(mtf10):.0f}" y="{py(0.1)-8:.0f}" text-anchor="middle" font-size="10" font-weight="bold" fill="#dc2626">{mtf10:.3f}</text>')
     # Title and axes
-    L.append(f'<text x="{W//2}" y="20" text-anchor="middle" font-size="13" font-weight="bold" fill="#1e3a5f">MTF &#8212; MTF50={mtf50:.3f} lp/mm</text>')
-    L.append(f'<text x="{W//2}" y="{H-10}" text-anchor="middle" font-size="11" fill="#64748b">Frequenza (lp/mm)</text>')
+    L.append(f'<text x="{W//2}" y="20" text-anchor="middle" font-size="13" font-weight="bold" fill="#1e3a5f">MTF &#8212; MTF50={mtf50:.2f} lp/cm</text>')
+    L.append(f'<text x="{W//2}" y="{H-10}" text-anchor="middle" font-size="11" fill="#64748b">Frequenza (lp/cm)</text>')
     L.append(f'<text x="14" y="{PAD_T+ch//2}" text-anchor="middle" font-size="11" fill="#64748b" transform="rotate(-90,14,{PAD_T+ch//2})">MTF</text>')
     # X axis ticks
     x_step = max(1, int(x_max / 5))
@@ -3548,6 +3548,72 @@ def _generate_images_section(output_dir: str, excluded: set) -> str:
     return '\n'.join(rows) + '\n'
 
 
+def _build_multi_thickness_card(thickness_buffer) -> str:
+    """
+    Genera la sezione HTML "Riepilogo Multi-Spessore" per il report.
+    Ritorna stringa vuota se il buffer è None o vuoto.
+    Accetta sia lista di dataclass che lista di dict.
+    """
+    if not thickness_buffer:
+        return ""
+
+    def _get(e, key, default=0):
+        """Accede a un campo sia da dict che da dataclass."""
+        if isinstance(e, dict):
+            return e.get(key, default)
+        return getattr(e, key, default)
+
+    global_passed = all(_get(e, "passed", False) for e in thickness_buffer)
+
+    def _badge(ok):
+        if ok:
+            return '<span class="badge pass">PASS</span>'
+        return '<span class="badge fail">FAIL</span>'
+
+    rows_html = ""
+    for i, e in enumerate(thickness_buffer):
+        nom = float(_get(e, "nominal_mm", 0))
+        meas = float(_get(e, "measured_mm", 0))
+        ramp1 = float(_get(e, "ramp1_mm", 0))
+        ramp2 = float(_get(e, "ramp2_mm", 0))
+        tol = float(_get(e, "tolerance_mm", 1.0))
+        passed = _get(e, "passed", False)
+        desc = _get(e, "series_description", "") or ""
+        sign = "+" if (meas - nom) >= 0 else ""
+        delta_str = f"{sign}{meas - nom:.2f}"
+        rows_html += f"""<tr>
+  <td>{i + 1}</td>
+  <td>{desc or "—"}</td>
+  <td>{nom:.2f}</td>
+  <td>{f"{ramp1:.2f}" if ramp1 > 0 else "—"}</td>
+  <td>{f"{ramp2:.2f}" if ramp2 > 0 else "—"}</td>
+  <td><strong>{meas:.2f}</strong></td>
+  <td>{delta_str}</td>
+  <td>&plusmn;{tol:.1f}</td>
+  <td>{_badge(passed)}</td>
+</tr>
+"""
+
+    return f"""<div class="card card-break">
+  <h2>Riepilogo Multi-Spessore &nbsp; {_badge(global_passed)}</h2>
+  <p style="font-size:11px;color:#64748b;margin:0 0 8px;">
+    Verifica spessore di strato su {len(thickness_buffer)} acquisizioni assiali a diversi protocolli.
+    Tolleranza adattiva (AAPM TG-66): &le;5mm &rarr; &plusmn;1.0, &le;10mm &rarr; &plusmn;1.5, &gt;10mm &rarr; &plusmn;2.0 mm.
+  </p>
+  <table>
+    <thead>
+      <tr><th>#</th><th>Serie</th><th>Nominale (mm)</th><th>Rampa 1</th><th>Rampa 2</th>
+          <th>Media (mm)</th><th>&Delta; (mm)</th><th>Tolleranza</th><th>Esito</th></tr>
+    </thead>
+    <tbody>{rows_html}</tbody>
+  </table>
+  <div style="margin-top:8px;font-size:12px;font-weight:600;color:{'var(--pass,#1a7f3c)' if global_passed else 'var(--fail,#b91c1c)'};">
+    Esito Globale: {"PASS ✓" if global_passed else "FAIL ✗"}
+  </div>
+</div>
+"""
+
+
 
 def generate_html_report(slices, r682, r714, r515, r712,
                           images, input_dir, output_dir,
@@ -3555,7 +3621,8 @@ def generate_html_report(slices, r682, r714, r515, r712,
                           excluded_modules: set | None = None,
                           psf_img_path: str = "",
                           r591=None,
-                          phantom_model: str = "catphan700") -> str:
+                          phantom_model: str = "catphan700",
+                          thickness_buffer=None) -> str:
     """
     Genera il report HTML completo.
 
@@ -3770,7 +3837,7 @@ def generate_html_report(slices, r682, r714, r515, r712,
         _mtf50_mm = round(r682.psf_mtf_50, 3) if r682.psf_mtf_50 > 0 else 0
         _mtf10_mm = round(r682.psf_mtf_10, 3) if r682.psf_mtf_10 > 0 else 0
         _mtf02_mm = round(r682.psf_mtf_02, 3) if r682.psf_mtf_02 > 0 else 0
-        _nyq_mm   = round(0.5 / _sens_sl.pixel_spacing_mm, 2)
+        _nyq_mm   = round(0.5 / _sens_sl.pixel_spacing_mm * 10, 1)  # lp/cm
         _eff_psf_img = psf_img_path or r682.psf_img_path
 
         # Tabella MTF per tipo (wire e bead separati)
@@ -3779,9 +3846,9 @@ def generate_html_report(slices, r682, r714, r515, r712,
             _per_rows = "".join(
                 f"<tr>"
                 f"<td>{_psf_type_labels.get(pt, pt)}</td>"
-                f"<td>{round(d['mtf_50'],3) if d['mtf_50']>0 else '—'} lp/mm</td>"
-                f"<td>{round(d['mtf_10'],3) if d['mtf_10']>0 else '—'} lp/mm</td>"
-                f"<td>{round(d['mtf_02'],3) if d['mtf_02']>0 else '—'} lp/mm</td>"
+                f"<td>{round(d['mtf_50'],2) if d['mtf_50']>0 else '—'} lp/cm</td>"
+                f"<td>{round(d['mtf_10'],2) if d['mtf_10']>0 else '—'} lp/cm</td>"
+                f"<td>{round(d['mtf_02'],2) if d['mtf_02']>0 else '—'} lp/cm</td>"
                 f"</tr>"
                 for pt, d in _per.items()
             )
@@ -3802,13 +3869,13 @@ def generate_html_report(slices, r682, r714, r515, r712,
     <div class="kv"><div class="lbl">Pin indicati</div>
       <div class="val">{len(r682.psf_pins_data)}</div></div>
     <div class="kv"><div class="lbl">MTF50 (aggregata)</div>
-      <div class="val">{f"{_mtf50_mm:.2f} lp/mm" if _mtf50_mm > 0 else "—"}</div></div>
+      <div class="val">{f"{_mtf50_mm:.2f} lp/cm" if _mtf50_mm > 0 else "—"}</div></div>
     <div class="kv"><div class="lbl">MTF10 (aggregata)</div>
-      <div class="val">{f"{_mtf10_mm:.2f} lp/mm" if _mtf10_mm > 0 else "—"}</div></div>
+      <div class="val">{f"{_mtf10_mm:.2f} lp/cm" if _mtf10_mm > 0 else "—"}</div></div>
     <div class="kv"><div class="lbl">MTF2% (aggregata)</div>
-      <div class="val">{f"{_mtf02_mm:.2f} lp/mm" if _mtf02_mm > 0 else "—"}</div></div>
+      <div class="val">{f"{_mtf02_mm:.2f} lp/cm" if _mtf02_mm > 0 else "—"}</div></div>
     <div class="kv"><div class="lbl">Nyquist</div>
-      <div class="val">{_nyq_mm} lp/mm</div></div>
+      <div class="val">{_nyq_mm} lp/cm</div></div>
   </div>
   {_per_table}
   {('<div class="psf-img-wrap"><img src="' + _img_b64(_eff_psf_img) + '" alt="PSF LSF MTF" style="width:100%;height:auto;display:block"></div>') if _img_b64(_eff_psf_img) else _mtf_svg_inline(r682)}
@@ -3817,22 +3884,40 @@ def generate_html_report(slices, r682, r714, r515, r712,
         psf_card = ""
 
     # pdf_suggested_name: calcolato QUI perché usato nella f-string html
+    # Naming convention: {DataAcquisizione}_{Presidio}_{Sala}_CQ_imm
     import re as _re_pdf
     def _sfp(s, n=20):
         s = str(s or "").strip()
         s = _re_pdf.sub(r'[\\/:*?"<>|]+', "_", s)
         s = _re_pdf.sub(r'\s+', "_", s)
         return s[:n] if s else ""
-    # Include serie description nel nome PDF
-    _series = _sfp(getattr(ref_sl, "series_description", "") or "", 30)
-    _pdf_parts = [p for p in [
-        _sfp(ref_sl.model_name, 20),
-        _series,  # ← AGGIUNTO
-        raw_date if len(raw_date) == 8 else "",
-        _sfp(meta_info.get("presidio", ""), 20),
-    ] if p]
-    _pdf_phantom_label = "Catphan600" if is_600 else "Catphan700"
-    _pdf_base = f"QC_{_pdf_phantom_label}_" + ("_".join(_pdf_parts) if _pdf_parts else "report")
+
+    # Fallback intelligenti per Data Acquisizione
+    _acq_date = raw_date if len(raw_date) == 8 else ""
+    if not _acq_date:
+        # Fallback: data controllo inserita dall'utente (formato YYYY-MM-DD → YYYYMMDD)
+        _dc = (meta_info.get("data_controllo") or "").replace("-", "")
+        if len(_dc) == 8 and _dc.isdigit():
+            _acq_date = _dc
+    if not _acq_date:
+        # Ultimo fallback: data odierna
+        _acq_date = datetime.datetime.now().strftime("%Y%m%d")
+
+    # Fallback intelligenti per Presidio
+    _presidio = _sfp(meta_info.get("presidio", ""), 30)
+    if not _presidio:
+        _presidio = _sfp(ref_sl.institution_name, 30)
+    if not _presidio:
+        _presidio = "SedeSconosciuta"
+
+    # Fallback intelligenti per Sala
+    _sala = _sfp(meta_info.get("sala", ""), 30)
+    if not _sala:
+        _sala = _sfp(ref_sl.station_name, 30)
+    if not _sala:
+        _sala = "SalaSconosciuta"
+
+    _pdf_base = f"{_acq_date}_{_presidio}_{_sala}_CQ_imm"
     _pdf_base = _re_pdf.sub(r'_{2,}', '_', _pdf_base)
     pdf_suggested_name = _pdf_base + ".pdf"
 
@@ -4195,6 +4280,8 @@ tr:nth-child(even){{background:#f1f5f9}}
 
 {ctp591_card}
 
+{_build_multi_thickness_card(thickness_buffer)}
+
 {"" if "ctp714" in excluded else _build_714_card(r714, slices, images)}
 
 {"" if "ctp515" in excluded else f'''
@@ -4366,7 +4453,8 @@ tr:nth-child(even){{background:#f1f5f9}}
 
 </body></html>"""
 
-    # ── Nome file con macchina, data, presidio, primo esecutore ─────────────
+    # ── Nome file HTML: stessa convenzione del PDF ───────────────────────────
+    # Naming convention: {DataAcquisizione}_{Presidio}_{Sala}_CQ_imm.html
     import re as _re
 
     def _safe(s: str, maxlen: int = 20) -> str:
@@ -4376,16 +4464,11 @@ tr:nth-child(even){{background:#f1f5f9}}
         s = _re.sub(r'\s+', "_", s)
         return s[:maxlen] if s else ""
 
-    _model   = _safe(ref_sl.model_name,     20)
-    _date    = raw_date if len(raw_date) == 8 else ""   # YYYYMMDD
-    _site    = _safe(meta_info.get("presidio", ""), 20)
-    _oper    = _safe(((meta_info.get("operatori") or "").split() or [""])[0], 15)
-
-    parts = [p for p in [_model, _date, _site, _oper] if p]
-    _base  = "QC_Catphan700_" + ("_".join(parts) if parts else "report")
-    _base  = _re.sub(r'_{2,}', '_', _base)   # no doppi underscore
-    _fname = _base + ".html"
-    # Nome PDF suggerito (stessa radice, estensione .pdf)
+    # Riuso gli stessi fallback calcolati per il PDF
+    # (variabili _acq_date, _presidio, _sala già disponibili sopra)
+    _html_base = f"{_acq_date}_{_presidio}_{_sala}_CQ_imm"
+    _html_base = _re.sub(r'_{2,}', '_', _html_base)
+    _fname = _html_base + ".html"
 
     out = os.path.join(output_dir, _fname)
     with open(out, "w", encoding="utf-8") as f:
