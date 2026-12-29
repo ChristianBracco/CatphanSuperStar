@@ -76,6 +76,33 @@ const UI = {
     return n.toFixed(decimals);
   },
 
+  fmtHuRangeDelta(roi) {
+    let delta = roi.delta_to_range_hu;
+    const measured = roi.mean_val ?? roi.mean_hu;
+    if (delta === undefined && roi.passed != null && Number.isFinite(measured)
+        && Number.isFinite(roi.hu_min) && Number.isFinite(roi.hu_max)) {
+      delta = measured - Math.min(roi.hu_max, Math.max(roi.hu_min, measured));
+      if (delta === 0 && roi.passed === false) return "≈0";
+    }
+    if (!Number.isFinite(delta)) return "—";
+    if (delta === 0) return "0";
+    if (Math.abs(delta) < 0.005) return delta > 0 ? ">0" : "<0";
+    return `${delta > 0 ? "+" : ""}${this.fmt(delta, Math.abs(delta) < 0.1 ? 2 : 1)}`;
+  },
+
+  huRangeStatus(passed) {
+    if (passed == null) return '<span class="text-muted">—</span>';
+    return passed
+      ? '<span class="pass">Nel range</span>'
+      : '<span class="fail">Fuori range</span>';
+  },
+
+  huProfileLabel(profile) {
+    if (profile === "autoqa") return "AutoQA Plus";
+    if (profile === "manual") return "Manuale Catphan 700";
+    return "Riferimento registrato";
+  },
+
   /**
    * Pass/Fail icon
    */

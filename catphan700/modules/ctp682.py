@@ -43,28 +43,6 @@ HU_TOLERANCE         = 40.0        # ± HU  default (sovrascritto da HU_TOLERANC
 SCALING_TOLERANCE    = 1.0         # ± mm  (geometria)
 THICKNESS_TOLERANCE  = 1.0         # ± mm  default
 
-# Tolleranze per-materiale (IPEM 91 Tab. A2
-# e le tolleranze del manuale Catphan 700)
-# Tolleranze derivate dal range del manuale: (hi - lo) / 2 arrotondate
-# Mantenute come riferimento IPEM 91 — i range in HU_NOMINAL sono la fonte primaria
-HU_TOLERANCE_PER_MAT = {
-    "Air"        : 30.0,   # range manuale: 60 HU  → ±30
-    "Lung #7112" : 57.5,   # range manuale: 115 HU → ±57.5
-    "PMP"        : 24.0,   # range manuale: 48 HU  → ±24
-    "LDPE"       : 17.0,   # range manuale: 34 HU  → ±17
-    "Polystyrene": 18.0,   # range manuale: 36 HU  → ±18
-    "Acrylic"    : 22.5,   # range manuale: 45 HU  → ±22.5
-    "Bone 20%"   : 26.0,   # range manuale: 52 HU  → ±26
-    "Delrin"     : 21.5,   # range manuale: 43 HU  → ±21.5
-    "Bone 50%"   : 58.0,   # range manuale: 116 HU → ±58
-    "Teflon"     : 59.5,   # range manuale: 119 HU → ±59.5
-}
-
-def _hu_tolerance(material_name: str) -> float:
-    """Tolleranza HU per-materiale. Fallback a HU_TOLERANCE globale."""
-    return HU_TOLERANCE_PER_MAT.get(material_name, HU_TOLERANCE)
-
-
 def _thickness_tolerance(nom_mm: float) -> float:
     """
     Tolleranza adattiva per lo spessore di strato (AAPM TG-66, ACR):
@@ -79,143 +57,116 @@ def _thickness_tolerance(nom_mm: float) -> float:
     else:
         return 2.0
 
-# Distanza minima/massima degli inserti sensitometrici dal centro  [mm]
-INSERT_DIST_MIN_MM = 30.0
-INSERT_DIST_MAX_MM = 70.0
-
-# Valori HU nominali dal manuale Catphan 700, tolleranze ±40 HU (IPEM 91).
-# Valori HU nominali e range di tolleranza per-materiale (IPEM 91 Tab. A2).
-# Formato: (nominale, lo, hi) — lo/hi calcolati da nominale ± tolleranza per-materiale.
-# Nota: le tolleranze variano per materiale (IPEM 91, manuale Catphan 700):
-#   Air: ±50  |  Lung: ±80  |  Bone50: ±60  |  Teflon: ±50  |  tutti gli altri: ±20
-# Range HU dal manuale Catphan 700 (tabella "Nominal material formulation", pag. 13)
-# Formato: (nominale, lo, hi) — lo/hi sono i range ESATTI del manuale
-HU_NOMINAL = {
-    "Air"        : (-1016.0, -1046, -986),   # manuale: -1046 : -986
-    "Lung #7112" : ( -867.5,  -925, -810),   # manuale: -925  : -810
-    "PMP"        : ( -196.0,  -220, -172),   # manuale: -220  : -172
-    "LDPE"       : ( -104.0,  -121,  -87),   # manuale: -121  : -87
-    "Polystyrene": (  -47.0,   -65,  -29),   # manuale: -65   : -29
-    "Acrylic"    : (  114.5,    92,  137),   # manuale: 92    : 137
-    "Bone 20%"   : (  237.0,   211,  263),   # manuale: 211   : 263
-    "Delrin"     : (  365.5,   344,  387),   # manuale: 344   : 387
-    "Bone 50%"   : (  725.0,   667,  783),   # manuale: 667   : 783
-    "Teflon"     : ( 1000.5,   941, 1060),   # manuale: 941   : 1060
+# Intervalli del manuale Catphan 700, pag. 28, estremi inclusi.
+_HU_RANGES = {
+    "Air": (-1046, -986),
+    "Lung #7112": (-925, -810),
+    "PMP": (-220, -172),
+    "LDPE": (-121, -87),
+    "Water": (-7, 7),
+    "Polystyrene": (-65, -29),
+    "Acrylic": (92, 137),
+    "Bone 20%": (211, 263),
+    "Delrin": (344, 387),
+    "Bone 50%": (667, 783),
+    "Teflon": (941, 1060),
 }
-#==============================================================================
-#── INSERT_POSITIONS ─────────────────────────────────────────────────
-#===========================================================================
-# ─── Posizioni nominali inserti CTP682 (schema fisico fisso) ─────────────────
-# (nome, angolo_CCW_gradi_da_asse_+X, dist_mm)
-# Angoli misurati in senso antiorario (CCW) dall'asse +X (ore 3).
-# Air è al centro (dist=0). Tutti gli altri inserti periferici sono a ~30 mm.
-# Fonte: Catphan 700 User Manual Rev. F, Fig. 3-3 / 3-4.
-#
-# Orientamento di riferimento con Air-hole in alto (ore 12 = 90° CCW):
-#
-#               Air  ← top (centro)
-#         PMP             Acrylic
-#     Lung Foam               Bone 20%
-#    LDPE                         Bone 50%
-#     Polystyrene             Delrin
-#         Teflon  ← bottom (ore 6)
-#
-INSERT_POSITIONS = [
-    # nome           ang_CCW_deg  dist_mm  (calibrazione FINALE 26/03/2026)
-    ("Air",              90.5,    59.3),   # alto (ore 12)
-    ("PMP",             120.5,    57.4),   # alto-sinistra
-    ("Lung #7112",      166.0,    59.1),   # sinistra
-    ("LDPE",            344.8,    58.4),   # destra-basso
-    ("Polystyrene",     237.9,    57.7),   # basso-sinistra
-    ("Teflon",          270.5,    57.8),   # basso (ore 6)
-    ("Delrin",          194.4,    59.7),   # sinistra-basso
-    ("Bone 20%",        299.6,    58.0),   # basso-destra
-    ("Bone 50%",         15.2,    58.4),   # alto-destra (ore 1)
-    ("Acrylic",          60.0,    58.2),   # alto-destra
-]
+HU_NOMINAL = {name: ((lo + hi) / 2, lo, hi) for name, (lo, hi) in _HU_RANGES.items()}
+HU_TOLERANCE_PER_MAT = {name: (hi - lo) / 2 for name, (lo, hi) in _HU_RANGES.items()}
 
-# Nomi ordinati per HU crescente (usato per assegnazione)
-MATERIALS_BY_HU = sorted(HU_NOMINAL.keys(), key=lambda n: HU_NOMINAL[n][0])
+# Valori Expected del report AutoQA Plus fornito per la serie 201.
+_AUTOQA_EXPECTED = {
+    "Air": (-1000, 50),
+    "Lung #7112": (-810, 80),
+    "PMP": (-185, 20),
+    "LDPE": (-90, 20),
+    "Water": (0, 7),  # Fiala opzionale: riferimento del manuale.
+    "Polystyrene": (-35, 20),
+    "Acrylic": (120, 20),
+    "Bone 20%": (180, 20),
+    "Delrin": (340, 20.3),
+    "Bone 50%": (680, 60),
+    "Teflon": (950, 50),
+}
+HU_PROFILES = {
+    "autoqa": {name: (nom, nom - tol, nom + tol) for name, (nom, tol) in _AUTOQA_EXPECTED.items()},
+    "manual": HU_NOMINAL,
+}
+HU_PROFILE_LABELS = {"autoqa": "AutoQA Plus", "manual": "Manuale Catphan 700"}
+DEFAULT_HU_PROFILE = "autoqa"
+
+
+def delta_to_hu_range(value, lo, hi):
+    """Scostamento con segno dal limite superato, zero entro l'intervallo."""
+    return value - min(hi, max(lo, value))
+
+
+def format_hu_range_delta(delta):
+    if delta is None:
+        return "—"
+    if delta == 0:
+        return "0"
+    if abs(delta) < 0.005:
+        return ">0" if delta > 0 else "<0"
+    return f"{delta:+.2f}" if abs(delta) < 0.1 else f"{delta:+.1f}"
+
+
+def _hu_tolerance(material_name: str) -> float:
+    return HU_TOLERANCE_PER_MAT.get(material_name, HU_TOLERANCE)
+
 
 # ---------------------------------------------------------------------------
-# Database μ_lin (cm⁻¹) per i materiali CTP682.
-# Fonte primaria: attinuationCoef.py (NIST XCOM, già in cm⁻¹).
-# Lung #7112, Bone 20%, Bone 50%: da sensitometrydata.xlsx (μ_mass × densità).
-# Il database è costruito una volta sola (_get_mu_lin_db) e restituisce
-#   {nome: (kev_array, mu_lin_array)}  — numpy arrays.
+# Coefficienti XCOM del foglio Catphan, convertiti da cm²/g a cm⁻¹
+# con le densità riportate nello stesso foglio.
 # ---------------------------------------------------------------------------
 
-def _find_sensitometry_xlsx() -> str:
-    """Cerca sensitometrydata.xlsx accanto a ctp682.py o nella CWD."""
-    candidates = [
-        Path(__file__).parent / "sensitometrydata.xlsx",
-        Path("sensitometrydata.xlsx"),
-    ]
-    for p in candidates:
-        if p.exists():
-            return str(p)
-    return ""
+def _find_sensitometry_xlsx() -> Path | None:
+    module_dir = Path(__file__).resolve().parent
+    candidates = (module_dir / "sensitometrydata.xlsx",
+                  module_dir.parents[1] / "sensitometrydata.xlsx")
+    return next((path for path in candidates if path.is_file()), None)
 
 
 def _build_mu_lin_db() -> dict:
-    """
-    Costruisce il database μ_lin (cm⁻¹) per tutti i materiali CTP682.
-
-    Materiali da attinuationCoef.py (già in cm⁻¹):
-        Water, Air, Acrylic, Delrin, LDPE, PMP, Polystyrene, Teflon
-    Materiali da sensitometrydata.xlsx (μ_mass cm²/g × densità g/cm³):
-        Lung #7112, Bone 20%, Bone 50%
-
-    Ritorna {nome: (kev_array, mu_lin_array)}.
-    """
-    try:
-        from attinuationCoef import AttCoef
-    except ImportError as e:
-        print(f"[WARN] _build_mu_lin_db: {e}")
+    """Carica i coefficienti totali, inclusa la diffusione coerente, per CTP682."""
+    xlsx_path = _find_sensitometry_xlsx()
+    if xlsx_path is None:
+        print("[WARN] sensitometrydata.xlsx non trovato: energia efficace CTP682 non calcolabile")
         return {}
 
-    kev_arr = np.array(AttCoef["kev"], dtype=float)
-    db: dict = {}
+    try:
+        from contextlib import closing
+        from openpyxl import load_workbook
 
-    for key, name in [
-        ("Water",       "Water"),
-        ("Air",         "Air"),
-        ("Acrylic",     "Acrylic"),
-        ("Delrin",      "Delrin"),
-        ("LDPE",        "LDPE"),
-        ("PMP",         "PMP"),
-        ("Polystyrene", "Polystyrene"),
-        ("Teflon",      "Teflon"),
-    ]:
-        if key in AttCoef:
-            db[name] = (kev_arr, np.array(AttCoef[key], dtype=float))
-
-    xlsx_path = _find_sensitometry_xlsx()
-    if xlsx_path:
-        try:
-            import openpyxl
-            wb = openpyxl.load_workbook(xlsx_path)
-            for sheet, ctp_name, rho in [
-                ("Lung",    "Lung #7112", 0.19),
-                ("Bone 20", "Bone 20%",   1.14),
-                ("Bone 50", "Bone 50%",   1.40),
-            ]:
-                if sheet not in wb.sheetnames:
-                    continue
-                rows = [(r[0], r[7]) for r in wb[sheet].iter_rows(min_row=2, values_only=True)
-                        if r[0] and r[7] is not None]
-                if not rows:
-                    continue
-                db[ctp_name] = (
-                    np.array([r[0] * 1000 for r in rows]),   # MeV → keV
-                    np.array([r[1] * rho   for r in rows]),  # cm²/g × g/cm³
+        sheet_names = {"Lung #7112": "Lung", "Bone 20%": "Bone 20", "Bone 50%": "Bone 50"}
+        database = {}
+        with closing(load_workbook(xlsx_path, read_only=True, data_only=True)) as workbook:
+            densities = {
+                name: float(density)
+                for name, density in workbook["Info"].iter_rows(
+                    min_row=2, max_col=2, values_only=True
                 )
-        except Exception as exc:
-            print(f"[WARN] Lettura Excel sensitometria: {exc}")
-    else:
-        print("[WARN] sensitometrydata.xlsx non trovato — Lung e Bone esclusi da E_eff")
-
-    return db
+                if name and isinstance(density, (int, float))
+            }
+            for material in HU_NOMINAL:
+                sheet_name = sheet_names.get(material, material)
+                density = densities[sheet_name.replace(" ", "")]
+                rows = workbook[sheet_name].iter_rows(values_only=True)
+                header = next(rows)
+                energy_col = header.index("Energy (MeV)")
+                total_col = header.index("Total With Coherent (cm2/g)")
+                pairs = [(row[energy_col], row[total_col]) for row in rows
+                         if row[energy_col] is not None and row[total_col] is not None]
+                energies, attenuation = np.asarray(pairs, dtype=float).T
+                energies *= 1000  # MeV → keV
+                if (not np.all(np.isfinite(energies)) or not np.all(np.isfinite(attenuation))
+                        or np.any(np.diff(energies) < 0) or energies[0] > 40 or energies[-1] < 140):
+                    raise ValueError(f"Tabella dei coefficienti incompleta per {material}")
+                database[material] = (energies, attenuation * density)
+        return database
+    except (ImportError, OSError, KeyError, ValueError, StopIteration) as exc:
+        print(f"[WARN] Energia efficace CTP682 non calcolabile: {exc}")
+        return {}
 
 
 # Cache del database — costruita al primo uso
@@ -233,10 +184,10 @@ def compute_effective_kev(inserts: list) -> tuple:
     """
     Stima l'energia efficace del fascio dai dati HU misurati sugli inserti CTP682.
 
-    Metodo fisico (griglia continua 40-150 keV, passo 1 keV):
+    Metodo fisico (griglia 40–140 keV, passo 1 keV):
       Per ogni energia E:
         1. Calcola μ_rel(E) = μ_lin_mat(E) / μ_lin_water(E) usando i dati
-           NIST da attinuationCoef.py e sensitometrydata.xlsx.
+           XCOM di sensitometrydata.xlsx, totali con diffusione coerente.
         2. Regressione lineare OLS: HU_mis = a·μ_rel + b.
         3. Calcola R².
       L'energia con R² massimo è l'energia efficace stimata.
@@ -258,7 +209,7 @@ def compute_effective_kev(inserts: list) -> tuple:
 
     best_kev, best_r2, best_a, best_b = 0, -1.0, 0.0, 0.0
 
-    for kev in np.arange(40, 151, 1, dtype=float):
+    for kev in np.arange(40, 141, 1, dtype=float):
         mu_w = float(np.interp(kev, kev_w, mu_w_arr))
         if mu_w < 1e-9:
             continue
@@ -508,7 +459,6 @@ def _peak_local_max_1d_simple(profile: np.ndarray,
 # ==============================================================================
 
 @dataclass
-@dataclass
 class InsertRoi:
     """ROI di un inserto sensitometrico."""
     name        : str
@@ -522,6 +472,7 @@ class InsertRoi:
     delta_hu    : float | None   # differenza misurato - nominale
     hu_tolerance: float | None = None  # tolleranza ± per questo materiale
     passed      : bool  | None = None  # None se scala non-HU
+    delta_to_range_hu: float | None = None
 
 
 @dataclass
@@ -531,6 +482,8 @@ class Ctp682Results:
     inserts          : list  = field(default_factory=list)
     n_found          : int   = 0
     n_assigned       : int   = 0
+    insert_ranges_passed: bool | None = None
+    hu_profile: str = DEFAULT_HU_PROFILE
     linearity_passed : bool  = False
     linearity_r2     : float = 0.0    # R² regressione HU misurato vs nominale
 
@@ -784,422 +737,119 @@ REVIEW_WL = 40
 REVIEW_WW = 400
 
 
-def _segment_inserts(arr, center_rc, ps):
-    """
-    Trova i centri degli inserti CTP682 tramite Hough circle nella corona
-    anulare r=38..68mm (dove stanno fisicamente gli inserti), poi assegna
-    nome per nearest-HU.
-
-    Modifiche rispetto alla versione precedente:
-    - Corona piu' stretta (38..68mm vs 30..70mm) per escludere la zona
-      centrale piena di sfere acriliche e strutture CTP515
-    - num_peaks aumentato a 40 con distanza minima 8mm
-    - Filtro per accumulatore: scarta picchi con acc < 20% del massimo
-    """
-    from skimage.feature import canny
-    from skimage.transform import hough_circle, hough_circle_peaks
-
-    cy, cx = center_rc
-    r_roi_px = max(3, int(ROI_RADIUS_MM / ps))
-
-    if arr.min() > -100:
-        print("    [SEG] Scala non-HU - skip segmentazione automatica")
-        return []
-
-    # 1. Corona anulare stretta dove stanno gli inserti (38..68mm)
-    R_INNER_MM = 38.0
-    R_OUTER_MM = 68.0
-    r_min_px = R_INNER_MM / ps
-    r_max_px = R_OUTER_MM / ps
-    Y, X = np.ogrid[:arr.shape[0], :arr.shape[1]]
-    dist_map = np.sqrt((Y - cy)**2 + (X - cx)**2)
-    ring_mask = (dist_map >= r_min_px) & (dist_map <= r_max_px)
-
-    # 2. Bordi Canny solo nella corona
-    arr_f    = arr.astype(float)
-    lo, hi   = np.percentile(arr_f, 1), np.percentile(arr_f, 99)
-    arr_norm = np.clip((arr_f - lo) / max(hi - lo, 1.0), 0.0, 1.0)
-    arr_ring = np.where(ring_mask, arr_norm, 0.0)
-    edges = canny(arr_ring, sigma=2.0, low_threshold=0.05, high_threshold=0.25)
-
-    # 3. Hough circle: raggi fisici 5..16mm
-    r_px_min  = max(2, int(5.0  / ps))
-    r_px_max  =        int(16.0 / ps)
-    radii     = np.arange(r_px_min, r_px_max + 1, 1)
-    hough_res = hough_circle(edges, radii)
-    min_dist  = int(8.0 / ps)    # distanza minima tra centri
-    acc, cx_h, cy_h, rr_h = hough_circle_peaks(
-        hough_res, radii,
-        num_peaks=40,
-        min_xdistance=min_dist,
-        min_ydistance=min_dist,
-    )
-    print(f"    [SEG] Hough: {len(cx_h)} picchi totali")
-
-    # 4. Filtra: solo picchi nella corona + accumulatore >= 20% del max
-    acc_thresh = float(acc.max()) * 0.20 if len(acc) > 0 else 0.0
-    candidates = []
-    for i in range(len(cx_h)):
-        if acc[i] < acc_thresh:
-            continue
-        r_c = float(cy_h[i])
-        c_c = float(cx_h[i])
-        d   = math.hypot(r_c - cy, c_c - cx)
-        if not (r_min_px <= d <= r_max_px):
-            continue
-        roi_mask = _mask_circle(arr.shape, (int(round(r_c)), int(round(c_c))), r_roi_px)
-        vals = arr[roi_mask]
-        if vals.size == 0:
-            continue
-        mean_hu = float(np.mean(vals))
-        std_hu  = float(np.std(vals))
-        candidates.append({
-            "row"    : int(round(r_c)),
-            "col"    : int(round(c_c)),
-            "acc"    : float(acc[i]),
-            "mean_hu": mean_hu,
-            "std_hu" : std_hu,
-            "dist_mm": d * ps,
-        })
-
-    print(f"    [SEG] Candidati nella corona (acc>={acc_thresh:.2f}): {len(candidates)}")
-    if len(candidates) < 5:
-        print("    [SEG] Candidati insufficienti - fallback posizioni nominali")
-        return []
-
-    # 5. Nearest-HU matching greedy
-    #    Priorita' ai candidati piu' distinguibili (gap HU dal secondo materiale)
-    materials_by_hu = sorted(HU_NOMINAL.keys(), key=lambda n: HU_NOMINAL[n][0])
-
-    for cand in candidates:
-        dists = sorted(abs(cand["mean_hu"] - HU_NOMINAL[n][0]) for n in materials_by_hu)
-        cand["confidence"] = dists[1] - dists[0] if len(dists) > 1 else 0.0
-
-    candidates.sort(key=lambda c: -c["confidence"])
-
-    used_mat = set()
-    used_rc  = []
-    positions = []
-
-    for cand in candidates:
-        # Deduplicazione spaziale: scarta se troppo vicino a un centro gia' assegnato
-        too_close = any(
-            math.hypot(cand["row"] - r, cand["col"] - c) * ps < 8.0
-            for r, c in used_rc
-        )
-        if too_close:
-            continue
-
-        remaining = [n for n in materials_by_hu if n not in used_mat]
-        if not remaining:
-            break
-        best_d, best_n = min(
-            (abs(cand["mean_hu"] - HU_NOMINAL[n][0]), n)
-            for n in remaining
-        )
-        if best_d > 300.0:
-            print(f"    [SEG] HU={cand['mean_hu']:.0f}: delta minimo {best_d:.0f} > 300, scartato")
-            continue
-
-        used_mat.add(best_n)
-        used_rc.append((cand["row"], cand["col"]))
-        positions.append({
-            "name"     : best_n,
-            "row"      : cand["row"],
-            "col"      : cand["col"],
-            "radius_px": r_roi_px,
-            "nom_hu"   : HU_NOMINAL[best_n][0],
-        })
-        print(f"    [SEG] {best_n:12s}: HU={cand['mean_hu']:7.1f} "
-              f"nom={HU_NOMINAL[best_n][0]:7.1f} "
-              f"delta={cand['mean_hu']-HU_NOMINAL[best_n][0]:+.0f} "
-              f"dist={cand['dist_mm']:.1f}mm "
-              f"rc=({cand['row']},{cand['col']})")
-
-        if len(positions) == len(HU_NOMINAL):
-            break
-
-    print(f"    [SEG] Inserti assegnati: {len(positions)}/11")
-    return positions
+# Offset (riga, colonna) in mm nello stesso orientamento degli inserti.
+PSF_PIN_OFFSETS_MM = {
+    "bead_0.28": (18.2, 18.0),
+    "bead_0.18": (-18.0, 18.0),
+    "wire_0.05": (0.0, 24.5),
+}
+PSF_ROI_HALF_MM = 5.0
+_WATER_OFFSET_MM = (-19.7, -20.0)
 
 
-def _find_anchors(arr, center_rc, ps):
-    """
-    Trova i tre inserti "ancora" piu' distinguibili nella corona 35..70mm:
-      - Teflon:    massimo HU assoluto  (>800 HU)
-      - Air:       minimo HU assoluto   (<-800 HU)
-      - Bone 50%:  secondo massimo HU   (600..800 HU)
+def locate_ctp682_rois(arr, center_rc, ps, is_hu=True):
+    """Registra gli inserti e propone le ROI PSF sul layout CTP682."""
+    arr = np.asarray(arr, dtype=float)
+    center = np.asarray(center_rc)
+    radius = max(3, int(ROI_RADIUS_MM / ps))
+    pin_half = max(8, int(PSF_ROI_HALF_MM / ps))
+    names, angles, distances = zip(*INSERT_POSITIONS)
+    angles = np.radians(angles)
+    distances = np.asarray(distances)
+    smooth = ndimage.gaussian_filter(arr, sigma=2.0 / ps)
 
-    Per ognuno: scansione griglia angolare x radiale, misura HU in ROI 5mm,
-    poi raffinamento locale ±5mm.
+    # La correlazione stima orientamento e specchiatura dal profilo dell'anello.
+    # L'identità dei singoli inserti rimane legata alla loro posizione.
+    expected = np.array([HU_NOMINAL[name][0] for name in names])
+    expected -= expected.mean()
+    rotations = np.radians(np.arange(-180.0, 180.0, 0.5))
+    best_score = 0.0
+    anchor_contrast = 0.0
+    rotation, mirror = 0.0, 1
+    for side in (1, -1):
+        angle = angles if side == 1 else np.pi - angles
+        theta = angle + rotations[:, None]
+        rows = center[0] - np.sin(theta) * distances / ps
+        cols = center[1] + np.cos(theta) * distances / ps
+        values = ndimage.map_coordinates(smooth, [rows, cols], order=1, mode="nearest")
+        values -= values.mean(axis=1, keepdims=True)
+        norms = np.linalg.norm(values, axis=1) * np.linalg.norm(expected)
+        scores = (values @ expected) / np.maximum(norms, 1e-6)
+        index = int(np.argmax(scores))
+        if scores[index] > best_score:
+            best_score = scores[index]
+            rotation, mirror = rotations[index], side
+            anchor_contrast = values[index, names.index("Teflon")] - values[index, names.index("Air")]
 
-    Ritorna dict {name: (angle_rad, dist_mm, hu)} per gli ancore trovate,
-    e il valore medio di rotazione implicita rispetto alle posizioni nominali.
-    """
-    cy, cx  = center_rc
-    r_inner = 35.0 / ps
-    r_outer = 70.0 / ps
-    n_ang   = 720
-    n_rad   = 10
-    r_roi   = max(3, int(5.0 / ps))
+    registered = best_score >= 0.75 and anchor_contrast >= (500 if is_hu else 40)
+    if not registered:
+        rotation, mirror = 0.0, 1
+    sine, cosine = math.sin(rotation), math.cos(rotation)
 
-    # Griglia completa: misura HU media in ROI 5mm su tutti i punti
-    grid = []
-    for i_ang in range(n_ang):
-        ang = 2 * math.pi * i_ang / n_ang
-        for i_r in range(n_rad):
-            d_px = r_inner + (r_outer - r_inner) * i_r / max(n_rad - 1, 1)
-            r_c  = int(round(cy - d_px * math.sin(ang)))
-            c_c  = int(round(cx + d_px * math.cos(ang)))
-            if not (r_roi <= r_c < arr.shape[0]-r_roi and
-                    r_roi <= c_c < arr.shape[1]-r_roi):
+    def project(row_mm, col_mm):
+        col_mm *= mirror
+        return center + np.array([
+            cosine * row_mm - sine * col_mm,
+            sine * row_mm + cosine * col_mm,
+        ]) / ps
+
+    def position(name, rc, refine=False):
+        if refine and registered:
+            rr, cc = np.ogrid[:arr.shape[0], :arr.shape[1]]
+            dist2 = ((rr - rc[0]) * ps)**2 + ((cc - rc[1]) * ps)**2
+            core_rows, core_cols = np.where(dist2 <= 8**2)
+            background = smooth[(dist2 >= 9**2) & (dist2 <= 11**2)]
+            if core_rows.size and background.size:
+                nominal = HU_NOMINAL[name][0]
+                level = float(np.median(background))
+                sign = 1 if nominal > (level if is_hu else 60) else -1
+                contrast = sign * (smooth[core_rows, core_cols] - level)
+                peak = float(np.percentile(contrast, 90))
+                if peak > (8 if is_hu else 3):
+                    weights = np.maximum(contrast - peak * 0.55, 0)
+                    measured_center = np.average([core_rows, core_cols], axis=1, weights=weights)
+                    if np.linalg.norm(measured_center - rc) * ps <= 4.0:
+                        rc = measured_center
+        rc = np.clip(np.rint(rc).astype(int), radius, np.array(arr.shape) - radius - 1)
+        return {"name": name, "row": int(rc[0]), "col": int(rc[1]),
+                "radius_px": radius, "nom_hu": HU_NOMINAL[name][0]}
+
+    inserts = [
+        position(name, project(-dist * math.sin(angle), dist * math.cos(angle)), refine=True)
+        for name, angle, dist in zip(names, angles, distances)
+    ]
+    water = position("Water", project(*_WATER_OFFSET_MM)) if registered else None
+
+    pins = []
+    if registered:
+        for pin_type, offset in PSF_PIN_OFFSETS_MM.items():
+            row, col = project(*offset)
+            search_px = max(2, int(math.ceil(3.0 / ps)))
+            r, c = int(round(row)), int(round(col))
+            patch = arr[max(0, r-search_px):r+search_px+1, max(0, c-search_px):c+search_px+1]
+            if patch.shape != (2*search_px+1, 2*search_px+1):
                 continue
-            mask = _mask_circle(arr.shape, (r_c, c_c), r_roi)
-            hu   = float(np.mean(arr[mask]))
-            grid.append((hu, ang, d_px * ps, r_c, c_c))
-
-    if not grid:
-        return {}
-
-    grid.sort(key=lambda x: x[0])  # ordine crescente HU
-
-    def _best_in_range(hu_min, hu_max, from_end):
-        """Trova il punto con HU nel range, separato almeno 15mm dagli altri ancoraggi."""
-        seq = reversed(grid) if from_end else iter(grid)
-        for hu, ang, dist, rc, cc in seq:
-            if not (hu_min <= hu <= hu_max):
+            pr, pc = np.unravel_index(np.argmax(patch), patch.shape)
+            background = float(np.median(patch))
+            noise = 1.4826 * np.median(np.abs(patch - background))
+            if patch[pr, pc] - background < max(45 if is_hu else 8, 6 * noise):
                 continue
-            return {"angle_rad": ang, "dist_mm": dist,
-                    "row": rc, "col": cc, "hu": hu}
-        return None
-
-    anchors = {}
-
-    # 1. Teflon: HU > 800
-    a = _best_in_range(800, 1200, from_end=True)
-    if a:
-        anchors["Teflon"] = a
-        print(f"    [ANC] Teflon: {math.degrees(a['angle_rad']):.1f}deg  "
-              f"HU={a['hu']:.0f}  dist={a['dist_mm']:.1f}mm")
-
-    # 2. Air: HU < -800
-    a = _best_in_range(-1200, -800, from_end=False)
-    if a:
-        anchors["Air"] = a
-        print(f"    [ANC] Air:    {math.degrees(a['angle_rad']):.1f}deg  "
-              f"HU={a['hu']:.0f}  dist={a['dist_mm']:.1f}mm")
-
-    # 3. Bone 50%: HU 550..800
-    a = _best_in_range(550, 800, from_end=True)
-    if a:
-        anchors["Bone 50%"] = a
-        print(f"    [ANC] Bone50: {math.degrees(a['angle_rad']):.1f}deg  "
-              f"HU={a['hu']:.0f}  dist={a['dist_mm']:.1f}mm")
-
-    return anchors
+            pr, pc = r-search_px+pr, c-search_px+pc
+            if pin_half <= pr < arr.shape[0]-pin_half and pin_half <= pc < arr.shape[1]-pin_half:
+                pins.append({"type": pin_type, "rc": [int(pr), int(pc)]})
+    return {"inserts": inserts, "water": water, "pins": pins}
 
 
-def _rotation_from_anchors(anchors, flip_horizontal: bool = False):
-    """
-    Stima la rotazione del phantom dalla media pesata degli ancoraggi.
-    Ogni ancora contribuisce: rot = angolo_trovato - angolo_nominale.
-    Peso = distinguibilita' (piu' estremo il materiale, piu' affidabile).
+def get_roi_positions(arr: np.ndarray, center_rc: tuple, ps: float, is_hu=True) -> list:
+    """Restituisce le ROI dei dieci inserti fissi."""
+    return locate_ctp682_rois(arr, center_rc, ps, is_hu)["inserts"]
 
-    Se flip_horizontal=True, gli angoli nominali sono già adattati
-    per la configurazione specchiata.
-    """
-    # Angoli nominali (convenzione: 0°=destra, 90°=alto, CCW positivo)
-    # Calibrati da misure reali GE Revolution 16/03/2026 + bias -161.5°.
-    ANCHOR_NOMINAL_DEG_NORMAL = {
-        "Teflon"  : 110.4,
-        "Air"     : 286.1,
-        "Bone 50%":   2.3,
-    }
-    # Con flip orizzontale (specchio sull'asse verticale), cos(ang) cambia segno.
-    # Quindi l'angolo nominale diventa 180° - ang_originale.
-    ANCHOR_NOMINAL_DEG_FLIPPED = {
-        name: (180.0 - deg) % 360.0
-        for name, deg in ANCHOR_NOMINAL_DEG_NORMAL.items()
-    }
-    # Bone 50% ha peso ridotto perché condivide la zona con la rampa 23°
-    ANCHOR_WEIGHT = {"Teflon": 3.0, "Air": 3.0, "Bone 50%": 2.0}
-
-    nom_map = ANCHOR_NOMINAL_DEG_FLIPPED if flip_horizontal else ANCHOR_NOMINAL_DEG_NORMAL
-
-    rots    = []
-    weights = []
-    for name, info in anchors.items():
-        if name not in nom_map:
-            continue
-        nom_rad   = math.radians(nom_map[name])
-        found_rad = info["angle_rad"]
-        rot       = found_rad - nom_rad
-        # Normalizza in [-pi, pi]
-        rot = (rot + math.pi) % (2 * math.pi) - math.pi
-        rots.append(rot)
-        weights.append(ANCHOR_WEIGHT.get(name, 1.0))
-        print(f"    [ROT] {name:10s}: trovato={math.degrees(found_rad):6.1f}deg  "
-              f"nom={nom_map[name]:5.1f}deg  "
-              f"rot_implicita={math.degrees(rot):+.1f}deg")
-
-    if not rots:
-        return 0.0
-
-    # Filtro outlier: se un'ancora differisce > 40° dalla mediana delle altre,
-    # viene esclusa (probabilmente ha trovato il materiale sbagliato).
-    if len(rots) >= 3:
-        rots_deg = [math.degrees(r) for r in rots]
-        med_deg  = sorted(rots_deg)[len(rots_deg) // 2]
-        filtered_rots = []; filtered_weights = []
-        for r, w, rd in zip(rots, weights, rots_deg):
-            diff = abs((rd - med_deg + 180) % 360 - 180)
-            if diff <= 40.0:
-                filtered_rots.append(r); filtered_weights.append(w)
-            else:
-                print(f"    [ROT] Outlier escluso: rot={rd:+.1f}° (|Δ|={diff:.0f}° > 40°)")
-        if filtered_rots:
-            rots, weights = filtered_rots, filtered_weights
-
-    # Media pesata circolare
-    sin_sum = sum(w * math.sin(r) for w, r in zip(weights, rots))
-    cos_sum = sum(w * math.cos(r) for w, r in zip(weights, rots))
-    rot_avg = math.atan2(sin_sum, cos_sum)
-    print(f"    [ROT] Rotazione finale (media pesata): {math.degrees(rot_avg):+.2f}deg")
-    return rot_avg
-
-
-def _detect_flip(anchors) -> bool:
-    """
-    Decide se l'immagine richiede un flip orizzontale confrontando le posizioni
-    di Air e Teflon.
-
-    Convenzione senza flip: Air ~90° (alto), Teflon ~270° (basso).
-    Con flip orizzontale i loro angoli si specchiano rispetto all'asse verticale:
-    Air rimane ~90° (invariato perché sul meridiano), Teflon rimane ~270°
-    (invariato); quello che cambia è il lato (sinistra/destra) degli altri inserti.
-
-    Per rilevare il flip usiamo la coppia Air–Teflon: nel layout normale,
-    procedendo da Air (alto) in senso orario si incontra prima Bone50% (destra)
-    e poi Teflon (basso). Nel layout specchiato si incontra prima Teflon (basso)
-    ma da sinistra.
-
-    Euristica robusta:
-    - Senza flip: ang(Bone50) deve trovarsi a DESTRA dell'asse Air-Teflon,
-      cioè ang_bone50 ∈ (270°, 90°) in senso orario ≈ lato col>cx.
-    - Con flip:   ang(Bone50) si trova a SINISTRA.
-
-    Se Bone50% non è disponibile, usa il segno della differenza angolare
-    tra la posizione trovata di Teflon e quella di Air rispetto all'atteso.
-    """
-    # Recupera gli angoli trovati in gradi
-    air_found   = math.degrees(anchors["Air"]["angle_rad"])   if "Air"     in anchors else None
-    teflon_found= math.degrees(anchors["Teflon"]["angle_rad"])if "Teflon"  in anchors else None
-    bone_found  = math.degrees(anchors["Bone 50%"]["angle_rad"]) if "Bone 50%" in anchors else None
-
-    # Angoli nominali calibrati + bias -161.5°
-    AIR_NOM    = 286.1
-    TEFLON_NOM = 110.4
-    BONE50_NOM =   2.3
-
-    # ── Strategia 1: usa Bone 50% come discriminatore laterale ────────────────
-    if bone_found is not None and air_found is not None:
-        # Calcola rotazione stimata dall'ancora Air (più stabile)
-        rot_from_air = air_found - AIR_NOM
-        # Angolo di Bone50% atteso senza flip, dopo applicazione rotazione
-        bone_expected_no_flip = (BONE50_NOM + rot_from_air) % 360.0
-        # Angolo di Bone50% atteso con flip (specchio rispetto asse verticale)
-        bone_expected_flip    = ((180.0 - BONE50_NOM) - rot_from_air) % 360.0
-
-        def _ang_diff(a, b):
-            """Differenza angolare minima in gradi [-180, 180]."""
-            d = (a - b + 180) % 360 - 180
-            return abs(d)
-
-        dist_no_flip = _ang_diff(bone_found, bone_expected_no_flip)
-        dist_flip    = _ang_diff(bone_found, bone_expected_flip)
-        flip = dist_flip < dist_no_flip
-        print(f"    [FLIP] Bone50 trovato={bone_found:.1f}°  "
-              f"atteso_noflip={bone_expected_no_flip:.1f}° (Δ{dist_no_flip:.1f})  "
-              f"atteso_flip={bone_expected_flip:.1f}° (Δ{dist_flip:.1f})  "
-              f"→ flip={'SÌ' if flip else 'NO'}")
-        return flip
-
-    # ── Strategia 2: solo Air + Teflon ────────────────────────────────────────
-    if air_found is not None and teflon_found is not None:
-        # Senza flip, il vettore Air→Teflon dovrebbe avere segno della differenza
-        # angolare ~180° (sono opposti). Con flip, la chirality cambia:
-        # la differenza angolare Air→Teflon in senso CW vs CCW discrimina.
-        diff = (teflon_found - air_found + 360) % 360   # [0, 360)
-        # Senza flip: Teflon è 180° dopo Air in senso CCW (antiorario) = diff ~180°
-        # Con flip: diff ~180° anche, quindi questa strategia è meno affidabile.
-        # Usiamo il segno della componente est (cos) di Bone50 rispetto al centro.
-        # Fallback: nessun flip rilevato.
-        print(f"    [FLIP] Solo Air+Teflon disponibili, flip non determinabile — assume NO")
-        return False
-
-    print(f"    [FLIP] Ancore insufficienti — assume NO flip")
-    return False
-
-
-def get_roi_positions(arr: np.ndarray, center_rc: tuple, ps: float) -> list:
-    """
-    Posizioni inserti CTP682 dal layout fisso INSERT_POSITIONS,
-    ruotato dell'angolo effettivo del phantom.
-
-    Stima rotazione:
-      - Campiona un anello a 30 mm dal centro (720 punti).
-      - Teflon (massimo HU, nominale 270° CCW) e Air (minimo HU,
-        nominale 90° CCW) vengono usati come anchor.
-      - Peso 65% Teflon + 35% Air; fallback a 0° se eccezione.
-
-    Parametri
-    ----------
-    arr       : array 2D float (HU)
-    center_rc : (row, col) centro phantom
-    ps        : pixel spacing mm/px
-
-    Ritorna
-    -------
-    list di dict {name, row, col, radius_px, nom_hu}
-    """
-    import math
-    import numpy as np
-
-    cy, cx   = center_rc
-    r_roi_px = max(3, int(ROI_RADIUS_MM / ps))
-    
-    # Rotazione automatica DISABILITATA
-    # Gli angoli in INSERT_POSITIONS sono già calibrati dal phantom reale.
-    # Non serve cercare Teflon/Air perché le coordinate sono esatte.
-    rot_deg = 0.0
-    
-    # Debug: stampa comunque per conferma
-    print(f"    [CTP682] Rotazione: 0.0° (coordinate calibrate, auto-rotazione disabilitata)")
-    
-    # Nessuna rotazione da applicare (coordinate già calibrate)
-    results = []
-    for name, nom_ang_deg, dist_mm in INSERT_POSITIONS:
-        ang = math.radians(nom_ang_deg)  # Usa direttamente l'angolo calibrato
-        d   = dist_mm / ps
-        row = int(round(cy - d * math.sin(ang)))
-        col = int(round(cx + d * math.cos(ang)))
-        row = max(r_roi_px, min(arr.shape[0] - r_roi_px - 1, row))
-        col = max(r_roi_px, min(arr.shape[1] - r_roi_px - 1, col))
-        nom_hu = HU_NOMINAL[name][0] if name in HU_NOMINAL else 0.0
-        results.append({"name": name, "row": row, "col": col,
-                         "radius_px": r_roi_px, "nom_hu": nom_hu})
-    return results
-
-
-# ==============================================================================
-# PASSO 2b: MISURA ROI DALLE POSIZIONI
-# ==============================================================================
 
 def _measure_rois(arr, positions, ps) -> list[dict]:
     """
     Misura media e std in una ROI circolare per ogni posizione fornita.
     Non fa nessuna ricerca automatica: usa direttamente le coordinate.
-    Compatibile con _assign_materials (campo "name" già presente).
+    Mantiene il nome associato a ciascuna posizione.
     """
     blobs = []
     for pos in positions:
@@ -1225,101 +875,18 @@ def _measure_rois(arr, positions, ps) -> list[dict]:
 # ==============================================================================
 # PASSO 3: ASSEGNAZIONE MATERIALI
 # ==============================================================================
-def _assign_materials(blobs, is_hu) -> list[InsertRoi]:
-    """
-    Converte i blob misurati in InsertRoi assegnando il materiale
-    in base al valore HU misurato (nearest-match greedy).
-
-    L'assegnazione per HU è la più robusta perché funziona indipendentemente
-    dall'orientamento del phantom (rotazione, mirror, posizione paziente).
-    """
-    if not blobs:
-        return []
-
-    if not is_hu:
-        # Scala non-HU: usa il nome posizionale senza verifica
-        results = []
-        for blob in blobs:
-            name = blob.get("name", "Unknown")
-            if name not in HU_NOMINAL:
-                continue
-            nom, lo, hi = HU_NOMINAL[name]
-            results.append(InsertRoi(
-                name=name,
-                center_rc=blob["center_rc"],
-                radius_px=blob["radius_px"],
-                mean_val=round(blob["mean_val"], 1),
-                std_val=round(blob["std_val"], 1),
-                nominal_hu=nom,
-                hu_min=lo,
-                hu_max=hi,
-                delta_hu=None,
-                passed=None,
-            ))
-        return results
-
-    # HU scale: assign materials by nearest-HU matching (greedy, most distinctive first)
-    materials = sorted(HU_NOMINAL.keys(), key=lambda n: -abs(HU_NOMINAL[n][0]))
-    used_blobs = set()
-    assignments = []  # (blob_idx, material_name)
-
-    for mat_name in materials:
-        nom_hu = HU_NOMINAL[mat_name][0]
-        best_idx = -1
-        best_delta = float('inf')
-
-        for i, blob in enumerate(blobs):
-            if i in used_blobs:
-                continue
-            delta = abs(blob["mean_val"] - nom_hu)
-            if delta < best_delta:
-                best_delta = delta
-                best_idx = i
-
-        if best_idx >= 0:
-            used_blobs.add(best_idx)
-            assignments.append((best_idx, mat_name))
-
-    # Build results
-    results = []
-    for blob_idx, name in sorted(assignments, key=lambda x: blobs[x[0]]["mean_val"]):
-        blob = blobs[blob_idx]
-        nom, lo, hi = HU_NOMINAL[name]
-        delta = round(blob["mean_val"] - nom, 1)
-        passed = lo <= blob["mean_val"] <= hi
-        status = "PASS" if passed else "FAIL"
-        print(
-            f"      {name:12s}: mis={blob['mean_val']:7.1f}  "
-            f"nom={nom:7.1f}  [{lo}:{hi}]  Δ={delta:+.1f}  [{status}]"
-        )
-        results.append(InsertRoi(
-            name=name,
-            center_rc=blob["center_rc"],
-            radius_px=blob["radius_px"],
-            mean_val=round(blob["mean_val"], 1),
-            std_val=round(blob["std_val"], 1),
-            nominal_hu=nom,
-            hu_min=lo,
-            hu_max=hi,
-            delta_hu=delta,
-            hu_tolerance=round((hi - lo) / 2.0, 1),
-            passed=passed,
-        ))
-
-    return results
-
-
-def _assign_materials_from_names(blobs, is_hu) -> list[InsertRoi]:
-    """Build insert results using the material names attached to manual ROI positions."""
+def _assign_materials_from_names(blobs, is_hu, hu_profile=DEFAULT_HU_PROFILE) -> list[InsertRoi]:
+    """Valuta ogni ROI rispetto all’intervallo del materiale nella sua posizione."""
+    references = HU_PROFILES[hu_profile]
     results = []
     for blob in blobs:
         name = blob.get("name", "Unknown")
-        if name not in HU_NOMINAL:
+        if name not in references:
             continue
-        nom, lo, hi = HU_NOMINAL[name]
+        nom, lo, hi = references[name]
         mean_val = float(blob["mean_val"])
         delta = round(mean_val - nom, 1) if is_hu else None
-        passed = (lo <= mean_val <= hi) if is_hu else None
+        range_delta = delta_to_hu_range(mean_val, lo, hi) if is_hu else None
         results.append(InsertRoi(
             name=name,
             center_rc=blob["center_rc"],
@@ -1330,8 +897,9 @@ def _assign_materials_from_names(blobs, is_hu) -> list[InsertRoi]:
             hu_min=lo,
             hu_max=hi,
             delta_hu=delta,
-            hu_tolerance=HU_TOLERANCE_PER_MAT.get(name, HU_TOLERANCE),
-            passed=passed,
+            hu_tolerance=round((hi - lo) / 2, 1),
+            passed=range_delta == 0 if is_hu else None,
+            delta_to_range_hu=range_delta,
         ))
     return results
 
@@ -1633,7 +1201,7 @@ _PIN_DIAMETERS_MM = {
 
 
 def compute_psf_mtf(arr: np.ndarray, pin_centers_rc: list,
-                    ps: float, roi_radius_mm: float = 4.0,
+                    ps: float, roi_radius_mm: float = PSF_ROI_HALF_MM,
                     pin_types: list = None) -> tuple:
     """
     Calcola la MTF da pin puntiformi.
@@ -1652,8 +1220,8 @@ def compute_psf_mtf(arr: np.ndarray, pin_centers_rc: list,
 
     for pin_rc, ptype in zip(pin_centers_rc, pin_types):
         pr, pc = int(round(pin_rc[0])), int(round(pin_rc[1]))
-        r0 = max(0, pr - half_px); r1 = min(arr.shape[0], pr + half_px)
-        c0 = max(0, pc - half_px); c1 = min(arr.shape[1], pc + half_px)
+        r0 = max(0, pr - half_px); r1 = min(arr.shape[0], pr + half_px + 1)
+        c0 = max(0, pc - half_px); c1 = min(arr.shape[1], pc + half_px + 1)
         patch = arr[r0:r1, c0:c1].astype(np.float64)
 
         if patch.shape[0] < 8 or patch.shape[1] < 8:
@@ -1746,11 +1314,26 @@ _PSF_PIN_LABELS = {
     "wire_0.05": "Wire 0.05 mm (Tungsteno)",
     "bead_0.18": "Bead 0.18 mm (Tungsteno)",
 }
-_PSF_PIN_COLORS = {
+PSF_PIN_COLORS = {
     "bead_0.28": "#e879f9",
-    "wire_0.05": "#fb923c",
+    "wire_0.05": "#facc15",
     "bead_0.18": "#38bdf8",
 }
+
+
+def draw_psf_roi(ax, center_rc, ps, pin_type):
+    """Disegna la regione PSF e restituisce il semilato in pixel."""
+    from matplotlib.patches import Rectangle
+
+    row, col = center_rc
+    half = max(8, int(PSF_ROI_HALF_MM / ps))
+    color = PSF_PIN_COLORS.get(pin_type, PSF_PIN_COLORS["bead_0.28"])
+    ax.add_patch(Rectangle((col - half, row - half), 2 * half, 2 * half,
+                           edgecolor=color, fill=False, linewidth=1.5))
+    for direction in (-1, 1):
+        ax.plot((col - half, col + half), (row - direction * half, row + direction * half),
+                color=color, linewidth=0.8)
+    return half
 
 
 def plot_psf_report(arr: np.ndarray, psf_pins: list,
@@ -1773,15 +1356,9 @@ def plot_psf_report(arr: np.ndarray, psf_pins: list,
     if not psf_pins:
         return ""
 
-    roi_radius_mm = 5.0
-    half_px       = max(6, int(roi_radius_mm / ps))
+    half_px = max(8, int(PSF_ROI_HALF_MM / ps))
     n_pins        = len(psf_pins)
 
-    _TYPE_COLORS = {
-        "wire_0.05": "#fb923c",
-        "bead_0.18": "#38bdf8",
-        "bead_0.28": "#e879f9",
-    }
     _TYPE_LABELS = {
         "wire_0.05": "Wire 0.05 mm",
         "bead_0.18": "Bead 0.18 mm",
@@ -1816,12 +1393,12 @@ def plot_psf_report(arr: np.ndarray, psf_pins: list,
 
         rc    = pin.get("rc") or pin.get("center_rc") or (0, 0)
         ptype = pin.get("type", "bead_0.28")
-        color = _TYPE_COLORS.get(ptype, "#e879f9")
+        color = PSF_PIN_COLORS.get(ptype, "#e879f9")
         label = _TYPE_LABELS.get(ptype, ptype)
 
         pr, pc = int(round(rc[0])), int(round(rc[1]))
-        r0, r1 = max(0, pr - half_px), min(arr.shape[0], pr + half_px)
-        c0, c1 = max(0, pc - half_px), min(arr.shape[1], pc + half_px)
+        r0, r1 = max(0, pr - half_px), min(arr.shape[0], pr + half_px + 1)
+        c0, c1 = max(0, pc - half_px), min(arr.shape[1], pc + half_px + 1)
         patch  = arr[r0:r1, c0:c1].astype(np.float64)
 
         if patch.shape[0] < 4 or patch.shape[1] < 4:
@@ -1885,7 +1462,7 @@ def plot_psf_report(arr: np.ndarray, psf_pins: list,
     if per_type:
         # Curve per tipo con marker ai valori MTF50/10/2
         for ptype, data in per_type.items():
-            c      = _TYPE_COLORS.get(ptype, "#94a3b8")
+            c      = PSF_PIN_COLORS.get(ptype, "#94a3b8")
             lbl    = _TYPE_LABELS.get(ptype, ptype)
             f50    = round(data["mtf_50"], 2)
             f10    = round(data["mtf_10"], 2)
@@ -1960,7 +1537,8 @@ def plot_psf_report(arr: np.ndarray, psf_pins: list,
 def analyze_ctp682(sl, positions=None,
                    ramp_rect=None,
                    bead_ramps=None,
-                   psf_pins=None) -> "Ctp682Results":
+                   psf_pins=None,
+                   hu_profile=DEFAULT_HU_PROFILE) -> "Ctp682Results":
     """
     Analisi completa del modulo CTP682.
 
@@ -1984,7 +1562,7 @@ def analyze_ctp682(sl, positions=None,
 
     arr = sl.pixel_array
     ps  = sl.pixel_spacing_mm
-    res = Ctp682Results(is_hu=sl.is_hu, pixel_spacing_mm=ps)
+    res = Ctp682Results(is_hu=sl.is_hu, pixel_spacing_mm=ps, hu_profile=hu_profile)
 
     # ── 1. Centro phantom ─────────────────────────────────────────────────────
     print("\n  [1] Centro phantom")
@@ -1993,29 +1571,18 @@ def analyze_ctp682(sl, positions=None,
 
     # ── 2. Misura ROI ─────────────────────────────────────────────────────────
     print("\n  [2] Misura ROI inserti")
-    manual_positions = positions is not None
-    if manual_positions:
-        print(f"    Posizioni corrette dall'utente ({len(positions)} inserti)")
-    else:
-        print("    Tentativo segmentazione automatica...")
-        positions = _segment_inserts(arr, center, ps)
-        if len(positions) >= 8:
-            print(f"    Segmentazione automatica OK ({len(positions)} inserti)")
-        else:
-            print(f"    Segmentazione insufficiente ({len(positions)}) "
-                  f"→ fallback posizioni nominali")
-            positions = get_roi_positions(arr, center, ps)
-            print(f"    Posizioni nominali ({len(positions)} inserti)")
+    if positions is None:
+        positions = get_roi_positions(arr, center, ps, sl.is_hu)
     blobs = _measure_rois(arr, positions, ps)
     res.n_found = len(blobs)
 
-    # ── 3. Assegnazione materiali ─────────────────────────────────────────────
-    print("\n  [3] Assegnazione materiali")
-    if manual_positions:
-        res.inserts = _assign_materials_from_names(blobs, sl.is_hu)
-    else:
-        res.inserts = _assign_materials(blobs, sl.is_hu)
+    # ── 3. Valutazione materiali ──────────────────────────────────────────────
+    res.inserts = _assign_materials_from_names(blobs, sl.is_hu, hu_profile)
     res.n_assigned = len(res.inserts)
+    if sl.is_hu:
+        required = {name for name, *_ in INSERT_POSITIONS}
+        measured = {roi.name for roi in res.inserts}
+        res.insert_ranges_passed = required <= measured and all(roi.passed for roi in res.inserts)
 
     if sl.is_hu and res.inserts:
         n_pass = sum(1 for r in res.inserts if r.passed is True)
@@ -2143,7 +1710,7 @@ def analyze_ctp682(sl, positions=None,
             res.psf_mtf_02       = mtf02
             res.psf_pins_data    = list(psf_pins)
             res.psf_mtf_per_type = per_type
-            print(f"    MTF50={mtf50} lp/mm  MTF10={mtf10} lp/mm  MTF2={mtf02} lp/mm")
+            print(f"    MTF50={mtf50} lp/cm  MTF10={mtf10} lp/cm  MTF2={mtf02} lp/cm")
         except Exception as e:
             print(f"    [WARN] PSF/MTF: {e}")
     else:
@@ -2159,7 +1726,7 @@ def analyze_ctp682(sl, positions=None,
     print(f"    Spessore stimato : {res.meas_thickness_mm} mm")
     print(f"    Spessore         : {'PASS' if res.thickness_passed else 'FAIL'}")
     if res.psf_mtf_50:
-        print(f"    PSF MTF50        : {res.psf_mtf_50} lp/mm")
+        print(f"    PSF MTF50        : {res.psf_mtf_50} lp/cm")
 
     return res
 
@@ -2298,28 +1865,20 @@ def save_dicom_ramp_psf(sl, res, output_dir, bead_ramps=None, psf_pins=None,
             ax.text(cmin, rmin - 4, label,
                     color=color, fontsize=8, fontweight="bold", va="bottom")
 
-    # Pin PSF — cerchi colorati per tipo
-    _PSF_COLORS = {
-        "bead_0.28": "#e879f9",
-        "wire_0.05": "#fb923c",
-        "bead_0.18": "#38bdf8",
-    }
+    # ROI PSF quadrate, con diagonali centrate sul pin.
     _PSF_LABELS = {
         "bead_0.28": "Bead 0.28",
         "wire_0.05": "Wire 0.05",
         "bead_0.18": "Bead 0.18",
     }
     if has_psf:
-        r_psf_px = max(6, int(4.0 / ps))
         for i, pin in enumerate(psf_pins):
             rc    = pin.get("rc") or pin.get("center_rc") or (0, 0)
             ptype = pin.get("type", "bead_0.28")
-            color = _PSF_COLORS.get(ptype, "#e879f9")
+            color = PSF_PIN_COLORS.get(ptype, "#e879f9")
             label = _PSF_LABELS.get(ptype, ptype)
             pr, pc = int(round(rc[0])), int(round(rc[1]))
-            ax.add_patch(plt.Circle(
-                (pc, pr), r_psf_px,
-                color=color, fill=False, linewidth=2))
+            r_psf_px = draw_psf_roi(ax, (pr, pc), ps, ptype)
             ax.text(pc, pr - r_psf_px - 3,
                     f"PSF{i+1} {label}",
                     color=color, fontsize=7, ha="center", va="bottom",
@@ -2432,17 +1991,10 @@ def plot_ctp682(sl, res: Ctp682Results, output_dir: str) -> str:
             ax2.annotate(nm, (n, m), textcoords="offset points",
                          xytext=(6, 3), fontsize=7)
 
-        # Linea ideale y=x e fascia di tolleranza
+        # Linea ideale y=x e intervalli dei singoli materiali.
         lo2 = min(nom + meas) - 80
         hi2 = max(nom + meas) + 80
         ax2.plot([lo2, hi2], [lo2, hi2], "k--", lw=1, label="Ideale y=x")
-        ax2.fill_between(
-            [lo2, hi2],
-            [lo2 - HU_TOLERANCE, hi2 - HU_TOLERANCE],
-            [lo2 + HU_TOLERANCE, hi2 + HU_TOLERANCE],
-            alpha=0.12, color="green", label=f"±{HU_TOLERANCE} HU"
-        )
-        # Range manuale per ogni materiale (barre verticali sottili)
         for roi in rois_with_nom:
             if roi.hu_min is not None and roi.hu_max is not None:
                 ax2.plot([roi.nominal_hu, roi.nominal_hu],

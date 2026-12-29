@@ -23,7 +23,7 @@ import math
 import base64
 import traceback
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Dict, List, Literal, Optional
 
 import json as _json
 import numpy as np
@@ -369,7 +369,7 @@ def _normalize_kwargs(module: str, kwargs: dict) -> dict:
                         "col": int(roi["col"]),
                         "radius_px": int(roi.get("radius_px", 4)),
                     })
-            if positions:
+            if positions or not val:
                 normalized["positions"] = positions
 
         elif key == "psf_pins" and isinstance(val, list):
@@ -447,33 +447,38 @@ async def health():
 
 
 @app.get("/browse-folder")
-async def browse_folder(path: str = Query("")):
+def browse_folder(path: str = Query("")):
     """
     Elenca le sotto-cartelle di un percorso.
     Se path è vuoto, ritorna le radici del filesystem (home, Desktop, etc.).
     Usato dal frontend in modalità browser per navigare il filesystem.
     """
-    from pathlib import Path as P
-
     if not path:
-        # Ritorna punti di partenza utili
-        home = str(P.home())
-        roots = [
-            {"name": "Home", "path": home},
-            {"name": "Desktop", "path": str(P.home() / "Desktop")},
-            {"name": "Documents", "path": str(P.home() / "Documents")},
+        home = Path.home()
+        shortcuts = [
+            ("Home", home),
+            ("Desktop", home / "Desktop"),
+            ("Documenti", home / "Documents"),
+            ("Download", home / "Downloads"),
         ]
-        # Su macOS aggiungi /Volumes
+        roots = [{"name": name, "path": str(folder)} for name, folder in shortcuts if folder.is_dir()]
+        if os.name == "nt":
+            # GetLogicalDrives also supports Python versions before os.listdrives.
+            from ctypes import windll
+
+            drive_mask = windll.kernel32.GetLogicalDrives()
+            for index, letter in enumerate("ABCDEFGHIJKLMNOPQRSTUVWXYZ"):
+                if drive_mask & (1 << index):
+                    roots.append({"name": f"{letter}:", "path": f"{letter}:\\"})
+        else:
+            roots.append({"name": "/", "path": "/"})
         if sys.platform == "darwin":
-            volumes = str(P("/Volumes"))
-            if os.path.isdir(volumes):
-                roots.append({"name": "Volumes", "path": volumes})
+            volumes = Path("/Volumes")
+            if volumes.is_dir():
+                roots.append({"name": "Volumes", "path": str(volumes)})
         return {"current": "", "parent": "", "folders": roots, "is_root": True}
 
-    target = P(path)
-    if not target.is_dir():
-        raise HTTPException(400, f"Non è una directory: {path}")
-
+    target = Path(path).absolute()
     folders = []
     try:
         for entry in sorted(target.iterdir()):
@@ -482,8 +487,12 @@ async def browse_folder(path: str = Query("")):
                     "name": entry.name,
                     "path": str(entry),
                 })
+    except (FileNotFoundError, NotADirectoryError):
+        raise HTTPException(400, f"Non è una directory: {path}")
     except PermissionError:
         raise HTTPException(403, f"Permesso negato: {path}")
+    except (OSError, ValueError):
+        raise HTTPException(400, f"Cartella non accessibile: {path}")
 
     parent = str(target.parent) if target.parent != target else ""
 
@@ -884,7 +893,11 @@ def _run_module_analysis(module: str, sl, model: str, kwargs: dict):
     # ── Catphan 700 ──────────────────────────────────────────────────
     else:
         if module == "ctp682":
-            from catphan700.modules.ctp682 import analyze_ctp682
+            from catphan700.modules.ctp682 import analyze_ctp682, HU_PROFILES
+
+            profile = kwargs.get("hu_profile", "autoqa")
+            if not isinstance(profile, str) or profile not in HU_PROFILES:
+                raise HTTPException(422, "Profilo HU CTP682 non valido")
             result = analyze_ctp682(sl, **kwargs)
         elif module == "ctp714":
             from catphan700.modules.ctp714 import analyze_ctp714
@@ -1161,7 +1174,7 @@ async def preview_roi(module: str,
 
 
 @app.get("/roi-positions/{module}")
-async def get_roi_positions(module: str):
+async def get_roi_positions(module: str, hu_profile: Literal["autoqa", "manual"] = "autoqa"):
     """
     Ritorna le posizioni ROI calcolate per un modulo come dati strutturati.
     Il frontend le disegna interattivamente (non baked in un'immagine).
@@ -1190,7 +1203,8 @@ async def get_roi_positions(module: str):
         }
 
         if module in ("ctp682", "ctp404"):
-            if "600" in model:
+            is_700 = "600" not in model
+            if not is_700:
                 from catphan600.modules.ctp404 import (
                     INSERT_POSITIONS, ROI_RADIUS_MM, PHANTOM_ROTATION_DEG,
                     HU_NOMINAL, HU_TOLERANCE_PER_MAT, HU_TOLERANCE,
@@ -1198,11 +1212,10 @@ async def get_roi_positions(module: str):
                 )
             else:
                 from catphan700.modules.ctp682 import (
-                    INSERT_POSITIONS, PHANTOM_ROTATION_DEG,
-                    HU_NOMINAL, HU_TOLERANCE_PER_MAT, HU_TOLERANCE,
-                    find_phantom_center as find_module_center
+                    ROI_RADIUS_MM, PSF_ROI_HALF_MM, HU_PROFILES, delta_to_hu_range,
+                    locate_ctp682_rois,
+                    find_phantom_center as find_module_center,
                 )
-                ROI_RADIUS_MM = 3.5
 
             # Use the MODULE's own center detection (tuned for the correct radius)
             # CTP404 uses 75mm radius, CTP682 uses 75.25mm — NOT the 100mm outer housing
@@ -1214,24 +1227,35 @@ async def get_roi_positions(module: str):
             meas_rpx = max(3, int(ROI_RADIUS_MM / ps))
             vis_rpx = max(5, int(5.0 / ps))
 
-            # ── Detect inserts by angular HU scan ──
-            # For each material, scan the full 360° at the insert radius
-            # and find the position where HU best matches the nominal value.
-            # Greedy assignment avoids duplicates.
-            detected = _detect_all_inserts_by_hu(
-                arr, cr, cc, ps, meas_rpx, INSERT_POSITIONS, HU_NOMINAL)
+            if is_700:
+                references = HU_PROFILES[hu_profile]
+                result["hu_profile"] = hu_profile
+                layout = locate_ctp682_rois(arr, (cr, cc), ps, sl.is_hu)
+                detected = layout["inserts"]
+                result["slice_key"] = f"{state.input_dir}|{sl.series_instance_uid}|{sl.filename}"
+                result["psf_suggestions"] = layout["pins"]
+                result["psf_half_px"] = max(8, int(PSF_ROI_HALF_MM / ps))
+                result["is_hu"] = sl.is_hu
+                if layout["water"]:
+                    detected = [*detected, layout["water"]]
+            else:
+                references = HU_NOMINAL
+                detected = _detect_all_inserts_by_hu(
+                    arr, cr, cc, ps, meas_rpx, INSERT_POSITIONS, HU_NOMINAL)
 
             result["nominal_rotation_deg"] = 0.0
 
             for det in detected:
-                nom_entry = HU_NOMINAL.get(det["name"], (0, -9999, 9999))
+                nom_entry = references.get(det["name"], (0, -9999, 9999))
                 nom_hu = nom_entry[0]
                 hu_lo = nom_entry[1] if len(nom_entry) > 1 else nom_hu - 40
                 hu_hi = nom_entry[2] if len(nom_entry) > 2 else nom_hu + 40
-                tol = HU_TOLERANCE_PER_MAT.get(det["name"], HU_TOLERANCE)
-                # Use the manual's range [lo, hi] for pass/fail (asymmetric)
-                passed = hu_lo <= det["mean_hu"] <= hu_hi
-                result["rois"].append({
+                tol = ((hu_hi - hu_lo) / 2 if is_700
+                       else HU_TOLERANCE_PER_MAT.get(det["name"], HU_TOLERANCE))
+                mean_hu = (_measure_roi_hu(arr, det["row"], det["col"], meas_rpx)
+                           if is_700 else det["mean_hu"])
+                passed = hu_lo <= mean_hu <= hu_hi if sl.is_hu or not is_700 else None
+                roi = {
                     "name": det["name"],
                     "row": det["row"],
                     "col": det["col"],
@@ -1239,13 +1263,19 @@ async def get_roi_positions(module: str):
                     "meas_radius_px": meas_rpx,
                     "angle_deg": det.get("angle_deg", 0.0),
                     "dist_mm": det.get("dist_mm", 0.0),
-                    "mean_hu": round(det["mean_hu"], 1),
+                    "mean_hu": round(mean_hu, 1),
                     "nominal_hu": float(nom_hu),
                     "hu_min": float(hu_lo),
                     "hu_max": float(hu_hi),
                     "tolerance": float(tol),
-                    "passed": bool(passed),
-                })
+                    "passed": passed,
+                }
+                if is_700:
+                    roi["delta_to_range_hu"] = delta_to_hu_range(mean_hu, hu_lo, hu_hi) if sl.is_hu else None
+                if is_700 and det["name"] == "Water":
+                    result["water_roi"] = roi
+                else:
+                    result["rois"].append(roi)
 
         elif module in ("ctp712", "ctp486"):
             center = find_phantom_center_large(arr, ps, phantom_radius_mm=100.0)
@@ -1971,7 +2001,9 @@ async def get_pixel_value(module: str,
 async def measure_roi(module: str,
                       row: int = Query(0),
                       col: int = Query(0),
-                      radius_px: int = Query(4)):
+                      radius_px: int = Query(4),
+                      material: Optional[str] = Query(None),
+                      hu_profile: Literal["autoqa", "manual"] = "autoqa"):
     """Misura HU media in una ROI circolare centrata su (row, col)."""
     if module not in state.assigned_slices:
         raise HTTPException(400, f"Modulo '{module}' non assegnato")
@@ -1984,13 +2016,23 @@ async def measure_roi(module: str,
 
     mean_hu = _measure_roi_hu(arr, r, c, rpx)
 
-    return NumpyJSONResponse({
+    result = {
         "row": r,
         "col": c,
         "radius_px": rpx,
         "mean_hu": round(mean_hu, 1),
         "is_hu": bool(sl.is_hu),
-    })
+    }
+    if module == "ctp682" and material:
+        from catphan700.modules.ctp682 import HU_PROFILES, delta_to_hu_range
+
+        reference = HU_PROFILES[hu_profile].get(material)
+        if reference is not None:
+            nom, lo, hi = reference
+            delta = delta_to_hu_range(mean_hu, lo, hi) if sl.is_hu else None
+            result.update(nominal_hu=nom, hu_min=lo, hu_max=hi,
+                          delta_to_range_hu=delta, passed=delta == 0 if sl.is_hu else None)
+    return NumpyJSONResponse(result)
 
 
 @app.get("/measure-distance/{module}")
@@ -2275,6 +2317,15 @@ def _generate_overlay_image(module: str, sl: DicomSlice, result) -> str:
                     r, c = pin["rc"]
                 else:
                     continue
+                pin_type = pin.get("type", "")
+                if module == "ctp682":
+                    from catphan700.modules.ctp682 import draw_psf_roi, PSF_PIN_COLORS
+
+                    half = draw_psf_roi(ax, (r, c), ps, pin_type)
+                    ax.text(c, r - half - 2, pin_type.replace("_", " "),
+                            color=PSF_PIN_COLORS.get(pin_type, "#e879f9"), fontsize=5,
+                            ha="center", va="bottom", path_effects=stroke_thin)
+                    continue
                 # Cerchio + croce per pin PSF
                 circle = Circle((c, r), 4, edgecolor="#e879f9", facecolor="none",
                                 linewidth=1.5)
@@ -2282,7 +2333,6 @@ def _generate_overlay_image(module: str, sl: DicomSlice, result) -> str:
                 ax.plot(c, r, "+", color="#e879f9", markersize=8, markeredgewidth=1.2,
                         path_effects=stroke_thin)
                 # Label tipo pin
-                pin_type = pin.get("type", "")
                 if pin_type:
                     ax.text(c, r - 7, pin_type.replace("_", " "),
                             color="#e879f9", fontsize=5, ha="center", va="bottom",

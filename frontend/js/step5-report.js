@@ -130,7 +130,7 @@ const Step5 = {
       ${this._buildInfoTable()}
       <h4 style="font-size:12px;margin:12px 0 4px;color:var(--text-secondary);border-bottom:1px solid var(--border);padding-bottom:4px;">Parametri di analisi</h4>
       <div style="font-size:11px;color:var(--text-muted);padding:6px 0;">
-        Tolleranza HU: ±40.0 HU &nbsp;|&nbsp; Scaling: ±1.0 mm &nbsp;|&nbsp; Spessore: ±1.0 mm (adattiva) &nbsp;|&nbsp; CNR soglia: 1.0 &nbsp;|&nbsp; Uniformità: ±5.0 HU
+        ${AppState.phantomModel.includes("700") ? "HU: intervallo per materiale" : "Tolleranza HU: ±40.0 HU"} &nbsp;|&nbsp; Scaling: ±1.0 mm &nbsp;|&nbsp; Spessore: ±1.0 mm (adattiva) &nbsp;|&nbsp; CNR soglia: 1.0 &nbsp;|&nbsp; Uniformità: ±5.0 HU
       </div>
     `;
     container.appendChild(headerCard);
@@ -205,7 +205,8 @@ const Step5 = {
           const mtf10 = parseFloat(el.dataset.mtf10 || 0);
           const perType = JSON.parse(el.dataset.pertype || "{}");
           if (freq.length > 2) {
-            const chart = Charts.mtfChart({ freq, mtf, mtf50, mtf10, perType }, { freqUnit: "lp/cm" });
+            const chart = Charts.mtfChart({ freq, mtf, mtf50, mtf10, perType },
+              { freqUnit: "lp/cm", wireColor: el.dataset.wireColor || undefined });
             if (chart) el.appendChild(chart);
           }
         } catch (e) { console.warn("MTF chart render error:", e); }
@@ -343,13 +344,15 @@ const Step5 = {
 
     // Inserts table with per-row exclude checkbox
     if (r.inserts && r.inserts.length > 0) {
-      html += `<h4 style="font-size:12px;margin:10px 0 4px;color:var(--text-secondary);">Valori ROI materiali</h4>`;
+      html += `<h4 style="font-size:12px;margin:10px 0 4px;color:var(--text-secondary);">Valori ROI materiali${mod === "ctp682" ? ` · ${UI.huProfileLabel(r.hu_profile)}` : ""}</h4>`;
       html += `<table class="sensitometry-table" style="font-size:11px;">
-        <thead><tr><th style="width:24px;"></th><th>Materiale</th><th>Nom. HU</th><th>Toll.</th><th>Misurato (HU)</th><th>Δ HU</th><th>Esito</th></tr></thead><tbody>`;
+        <thead><tr><th style="width:24px;"></th><th>Materiale</th><th>Nom. HU</th><th>${mod === "ctp682" ? "Range HU" : "Toll."}</th><th>Misurato (HU)</th><th>${mod === "ctp682" ? "Δ dal range (HU)" : "Δ HU"}</th><th>Esito</th></tr></thead><tbody>`;
       for (let i = 0; i < r.inserts.length; i++) {
         const ins = r.inserts[i];
         const d = ins.delta_hu !== undefined ? ins.delta_hu : ((ins.mean_val||0) - (ins.nominal_hu||0));
-        const tol = ins.hu_tolerance || 40;
+        const range = Number.isFinite(ins.hu_min) && Number.isFinite(ins.hu_max)
+          ? `[${ins.hu_min}, ${ins.hu_max}]`
+          : "—";
         const paramKey = `${mod}.insert_${i}`;
         const excluded = this.paramOverrides[paramKey]?.excluded || false;
         const rowClass = excluded ? "row-excluded" : "";
@@ -358,10 +361,10 @@ const Step5 = {
           <td><input type="checkbox" class="insert-include-chk" data-param="${paramKey}" ${checkedAttr} title="Includi nel report" /></td>
           <td>${ins.name||"—"}</td>
           <td>${UI.fmt(ins.nominal_hu,1)}</td>
-          <td>±${UI.fmt(tol,0)}</td>
+          <td>${mod === "ctp682" ? range : `±${UI.fmt(ins.hu_tolerance || 40,0)}`}</td>
           <td>${UI.fmt(ins.mean_val,1)} HU</td>
-          <td>${UI.fmt(Math.abs(d),1)}</td>
-          <td>${UI.passIcon(ins.passed)}</td></tr>`;
+          <td>${mod === "ctp682" ? UI.fmtHuRangeDelta(ins) : d === null ? "—" : UI.fmt(Math.abs(d),1)}</td>
+          <td>${mod === "ctp682" ? UI.huRangeStatus(ins.passed) : UI.passIcon(ins.passed)}</td></tr>`;
       }
       html += `</tbody></table>`;
     }
@@ -374,6 +377,7 @@ const Step5 = {
       if (r.psf_mtf_10) html += `<tr><td>MTF10</td><td>${UI.fmt(r.psf_mtf_10, 2)} lp/cm</td></tr>`;
       html += `</tbody></table>`;
       html += `<div class="report-mtf-chart" data-freq='${JSON.stringify(r.psf_mtf_freq || [])}'
+        data-wire-color='${mod === "ctp682" ? "#facc15" : ""}'
         data-mtf='${JSON.stringify(r.psf_mtf_values || [])}'
         data-mtf50='${r.psf_mtf_50 || 0}' data-mtf10='${r.psf_mtf_10 || 0}'
         data-pertype='${JSON.stringify(r.psf_mtf_per_type || {})}'></div>`;

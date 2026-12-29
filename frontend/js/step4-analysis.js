@@ -18,6 +18,7 @@
 
 const Step4 = {
   activeTab: null,
+  _ctp682HuProfile: "autoqa",
   // Per-module interactive state
   _roiState: null,
   // Persistence store: keeps PSF pins, ramp points, resolution lp/cm per module
@@ -133,6 +134,13 @@ const Step4 = {
     // Save current module state before switching
     if (this.activeTab && this._roiState) {
       this._persistedState[this.activeTab] = {
+        sliceKey: this._roiState.sliceKey,
+        huProfile: this._roiState.huProfile,
+        roiGeometry: this.activeTab === "ctp682" ? {
+          center: this._roiState.center,
+          rois: this._roiState.rois,
+          originalRois: this._roiState.originalRois,
+        } : null,
         psfPins: this._roiState.psfPins ? [...this._roiState.psfPins] : [],
         rampPoints: this._roiState.rampPoints ? [...this._roiState.rampPoints] : [],
         ramp1Points: this._roiState.ramp1Points ? [...this._roiState.ramp1Points] : [],
@@ -196,11 +204,12 @@ const Step4 = {
     const st = this._roiState;
     if (!st) return null;
     const kwargs = {};
+    if (st.module === "ctp682") kwargs.hu_profile = st.huProfile;
     if (st.psfPins?.length > 0) kwargs.psf_pins = st.psfPins;
     if (st.rampPoints?.length >= 2) kwargs.ramp_rect = st.rampPoints;
     if (st.ramp1Points?.length >= 2) kwargs.ramp1_rect = st.ramp1Points;
     if (st.ramp2Points?.length >= 2) kwargs.ramp2_rect = st.ramp2Points;
-    if (st.rois?.length > 0) {
+    if (st.rois?.length > 0 || st.module === "ctp682") {
       kwargs.roi_positions = st.rois.map(r => ({
         name: r.name,
         row: Math.round(r.row),
@@ -340,6 +349,11 @@ const Step4 = {
     return `
       <div class="result-section">
         <h4>${UI.getModuleLabel(mod)}</h4>
+        ${mod === "ctp682" ? `<label for="ctp682-hu-profile">Riferimento HU</label>
+          <select id="ctp682-hu-profile" disabled>
+            <option value="autoqa">AutoQA Plus</option>
+            <option value="manual">Manuale Catphan 700</option>
+          </select>` : ""}
         <div style="display:flex;gap:4px;margin-bottom:8px;flex-wrap:wrap;">
           <button class="btn btn-xs mode-btn active" data-mode="roi">ROI</button>
           ${is700 ? "" : `<button class="btn btn-xs mode-btn" data-mode="distance">Pixel Spacing</button>`}
@@ -374,7 +388,9 @@ const Step4 = {
             <option value="wire_0.05">Wire 0.05mm</option>
           </select>
           <button class="btn btn-xs" id="btn-clear-psf" style="color:var(--accent-red);">✕ Reset</button>
+          ${mod === "ctp682" ? '<button class="btn btn-xs" id="btn-auto-psf">Proponi pin</button>' : ""}
         </div>
+        ${mod === "ctp682" ? '<label><input id="include-water-roi" type="checkbox" disabled> Misura fiala riempita d’acqua</label>' : ""}
         <div id="ramp-status" class="hidden" style="margin-bottom:8px;font-size:11px;color:var(--accent-orange);">
           Click 2 punti per definire il rettangolo rampa.
         </div>
@@ -553,35 +569,47 @@ const Step4 = {
   // INTERACTIVE ROI SYSTEM
   // ═══════════════════════════════════════════════════════════════════════════
 
-  async _initInteractiveRois(mod) {
+  async _initInteractiveRois(mod, restoreGeometry = true) {
     try {
-      const data = await API.getRoiPositions(mod);
+      const profile = mod === "ctp682" ? this._ctp682HuProfile : null;
+      const data = await API.getRoiPositions(mod, profile);
+      if (this.activeTab !== mod) return;
       const nomRot = data.nominal_rotation_deg || 0;
+      const saved = this._persistedState[mod];
+      const persisted = mod === "ctp682" && saved?.sliceKey !== data.slice_key ? null : saved;
+      const current = data.slice_key && this._roiState?.sliceKey === data.slice_key ? this._roiState : null;
+      const geometry = restoreGeometry ? persisted?.roiGeometry : null;
       this._roiState = {
         module: mod,
-        center: data.center_rc,  // [row, col]
+        huProfile: data.hu_profile || profile,
+        sliceKey: data.slice_key,
+        waterRoi: data.water_roi,
+        psfSuggestions: data.psf_suggestions || [],
+        psfHalfPx: data.psf_half_px,
+        center: geometry ? [...geometry.center] : data.center_rc,
         phantomRadiusPx: data.phantom_radius_px,
         pixelSpacing: data.pixel_spacing_mm,
         imageShape: data.image_shape,
-        rois: data.rois.map(r => ({ ...r })),  // deep copy
+        rois: (geometry?.rois || data.rois).map(r => ({ ...r })),
         // Store original ROI positions for rotation recalculation
-        originalRois: data.rois.map(r => ({ ...r })),
+        originalRois: (geometry?.originalRois || data.rois).map(r => ({ ...r })),
         rotationDeg: nomRot,  // Start at calibrated rotation
         nominalRotationDeg: nomRot,
         mirrorH: false,
         dragging: null,  // null | "center" | index
         dragOffset: [0, 0],
         mode: "roi",  // "roi" | "ramp1" | "ramp2" | "psf" | "distance"
-        psfPins: [],
+        psfPins: mod === "ctp682"
+          ? (current?.psfPins || persisted?.psfPins || data.psf_suggestions || []).map(pin => ({ ...pin, rc: [...pin.rc] }))
+          : [],
         rampPoints: [],
         ramp1Points: [],
         ramp2Points: [],
         distancePoints: [],  // for pixel spacing measurement
       };
       // Restore persisted state if available
-      const persisted = this._persistedState[mod];
       if (persisted) {
-        if (persisted.psfPins && persisted.psfPins.length > 0) {
+        if (mod !== "ctp682" && persisted.psfPins && persisted.psfPins.length > 0) {
           this._roiState.psfPins = [...persisted.psfPins];
         }
         if (persisted.rampPoints && persisted.rampPoints.length > 0) {
@@ -593,11 +621,26 @@ const Step4 = {
         if (persisted.ramp2Points && persisted.ramp2Points.length > 0) {
           this._roiState.ramp2Points = [...persisted.ramp2Points];
         }
-        if (persisted.rotationDeg !== undefined) {
+        if (persisted.rotationDeg !== undefined && (mod !== "ctp682" || geometry)) {
           this._roiState.rotationDeg = persisted.rotationDeg;
         }
-        if (persisted.mirrorH) {
+        if (persisted.mirrorH && (mod !== "ctp682" || geometry)) {
           this._roiState.mirrorH = persisted.mirrorH;
+        }
+      }
+      const waterControl = document.getElementById("include-water-roi");
+      const profileControl = document.getElementById("ctp682-hu-profile");
+      if (profileControl) {
+        profileControl.value = this._roiState.huProfile;
+        profileControl.disabled = false;
+      }
+      if (waterControl) {
+        waterControl.disabled = !data.water_roi;
+        waterControl.checked = !!data.water_roi
+          && (geometry?.rois || current?.rois || []).some(roi => roi.name === "Water");
+        if (waterControl.checked && !geometry) {
+          this._roiState.rois.push({ ...data.water_roi });
+          this._roiState.originalRois.push({ ...data.water_roi });
         }
       }
       // Set rotation slider to the calibrated rotation
@@ -610,6 +653,10 @@ const Step4 = {
       }
       this._drawOverlay();
       this._updateRoiTable();
+      this._updatePlacedItems();
+      if (mod === "ctp682" && geometry && persisted.huProfile !== this._roiState.huProfile) {
+        await this._remeasureAllHU();
+      }
       // If persisted ramp points exist, fetch live profiles
       if ((this._roiState.ramp1Points?.length >= 2) || (this._roiState.ramp2Points?.length >= 2)) {
         setTimeout(() => this._fetchAndRenderRampProfiles(this._roiState), 300);
@@ -705,20 +752,45 @@ const Step4 = {
       // HU value below ROI
       if (mean_hu !== undefined) {
         const delta = nominal_hu !== undefined ? mean_hu - nominal_hu : null;
-        const huLabel = delta !== null
-          ? `${mean_hu.toFixed(0)} HU  Δ${delta >= 0 ? "+" : ""}${delta.toFixed(0)}`
-          : `${mean_hu.toFixed(0)} HU`;
+        const huLabel = st.module === "ctp682"
+          ? `${mean_hu.toFixed(1)} HU  Δ ${UI.fmtHuRangeDelta(roi)}`
+          : delta !== null
+            ? `${mean_hu.toFixed(0)} HU  Δ${delta >= 0 ? "+" : ""}${delta.toFixed(0)}`
+            : `${mean_hu.toFixed(0)} HU`;
         _strokeText(huLabel, col, row + rpx + 4, "bold 9px monospace", "center", "top");
       }
     }
 
     // Draw PSF pins — small precise crosshair markers
-    const _psfColors = { "bead_0.28": "#e879f9", "wire_0.05": "#fb923c", "bead_0.18": "#38bdf8" };
+    const _psfColors = { "bead_0.28": "#e879f9", "wire_0.05": st.module === "ctp682" ? "#facc15" : "#fb923c", "bead_0.18": "#38bdf8" };
     const _psfLabels = { "bead_0.28": "B.28", "wire_0.05": "W.05", "bead_0.18": "B.18" };
     for (const pin of st.psfPins) {
       const [r, c] = pin.rc;
       const ptype = pin.type || "bead_0.28";
       const color = _psfColors[ptype] || "#e879f9";
+      if (st.psfHalfPx) {
+        const half = st.psfHalfPx;
+        const drawSquare = (stroke, width) => {
+          ctx.beginPath();
+          ctx.rect(c - half, r - half, 2 * half, 2 * half);
+          ctx.moveTo(c - half, r - half); ctx.lineTo(c + half, r + half);
+          ctx.moveTo(c - half, r + half); ctx.lineTo(c + half, r - half);
+          ctx.strokeStyle = stroke;
+          ctx.lineWidth = width;
+          ctx.stroke();
+        };
+        drawSquare("#000", 2.5);
+        drawSquare(color, 1);
+        ctx.save();
+        ctx.font = "bold 9px sans-serif";
+        ctx.strokeStyle = "#000";
+        ctx.fillStyle = color;
+        ctx.lineWidth = 2.5;
+        ctx.strokeText(_psfLabels[ptype], c + half + 3, r);
+        ctx.fillText(_psfLabels[ptype], c + half + 3, r);
+        ctx.restore();
+        continue;
+      }
       // Small circle
       ctx.beginPath(); ctx.arc(c, r, 3.5, 0, 2 * Math.PI);
       ctx.strokeStyle = "#000"; ctx.lineWidth = 2; ctx.stroke();
@@ -807,10 +879,13 @@ const Step4 = {
     const el = document.getElementById("roi-table");
     if (!el || !this._roiState) return;
     const st = this._roiState;
+    const waterControl = document.getElementById("include-water-roi");
+    if (waterControl) waterControl.checked = st.rois.some(roi => roi.name === "Water");
     if (st.rois.length === 0) { el.innerHTML = ""; return; }
 
     let html = `<table style="width:100%;border-collapse:collapse;font-size:10px;">
-      <tr style="color:var(--text-muted);"><th>Nome</th><th>HU</th><th>Nom</th><th>Δ</th><th>Esito</th></tr>`;
+      <tr style="color:var(--text-muted);"><th>Nome</th><th>HU</th><th>Nom</th>
+      ${st.module === "ctp682" ? "<th>Δ dal range</th><th>Range HU</th>" : "<th>Δ</th>"}<th>Esito</th></tr>`;
     for (const roi of st.rois) {
       const delta = (roi.nominal_hu !== undefined && roi.mean_hu !== undefined)
         ? roi.mean_hu - roi.nominal_hu : null;
@@ -819,10 +894,12 @@ const Step4 = {
       const passIcon = roi.passed === true ? "✓" : roi.passed === false ? "✗" : "—";
       html += `<tr>
         <td style="color:${passColor};font-weight:600;">${roi.name}</td>
-        <td style="font-family:var(--font-mono);">${roi.mean_hu !== undefined ? roi.mean_hu.toFixed(0) : "—"}</td>
+        <td style="font-family:var(--font-mono);">${roi.mean_hu !== undefined ? roi.mean_hu.toFixed(st.module === "ctp682" ? 1 : 0) : "—"}</td>
         <td style="color:var(--text-muted);font-family:var(--font-mono);">${roi.nominal_hu !== undefined ? roi.nominal_hu.toFixed(0) : "—"}</td>
-        <td style="font-family:var(--font-mono);color:${passColor};">${delta !== null ? (delta >= 0 ? "+" : "") + delta.toFixed(0) : "—"}</td>
-        <td style="color:${passColor};font-weight:700;">${passIcon}</td>
+        <td style="font-family:var(--font-mono);color:${passColor};">${st.module === "ctp682"
+          ? UI.fmtHuRangeDelta(roi) : delta !== null ? (delta >= 0 ? "+" : "") + delta.toFixed(0) : "—"}</td>
+        ${st.module === "ctp682" ? `<td>[${roi.hu_min}, ${roi.hu_max}]</td>` : ""}
+        <td style="color:${passColor};font-weight:700;">${st.module === "ctp682" ? UI.huRangeStatus(roi.passed) : passIcon}</td>
       </tr>`;
     }
     html += `</table>`;
@@ -855,7 +932,10 @@ const Step4 = {
     const [cr, cc] = st.center;
 
     for (let i = 0; i < st.rois.length && i < st.originalRois.length; i++) {
-      const orig = st.originalRois[i];
+      const orig = st.module === "ctp682"
+        ? st.originalRois.find(roi => roi.name === st.rois[i].name)
+        : st.originalRois[i];
+      if (!orig) continue;
       const dr = orig.row - cr;
       const dc = orig.col - cc;
       const newDr = dr * Math.cos(deltaRad) - dc * Math.sin(deltaRad);
@@ -874,22 +954,42 @@ const Step4 = {
   async _remeasureAllHU() {
     const st = this._roiState;
     if (!st || !st.rois) return;
+    const profile = st.huProfile;
     // Batch HU measurement — use circular ROI for each ROI position
     const promises = st.rois.map(roi => {
       const rpx = roi.meas_radius_px || roi.radius_px || 4;
-      return API.measureRoi(st.module, roi.row, roi.col, rpx)
-        .then(resp => {
-          roi.mean_hu = resp.mean_hu;
-        })
-        .catch(() => {});
+      const material = st.module === "ctp682" ? roi.name : null;
+      return API.measureRoi(st.module, Math.round(roi.row), Math.round(roi.col), rpx, material, profile)
+        .then(resp => ({ roi, resp }))
+        .catch(error => {
+          if (material) throw error;
+          return null;
+        });
     });
-    await Promise.all(promises);
+    let responses;
+    try {
+      responses = await Promise.all(promises);
+    } catch (error) {
+      UI.setStatus(`Misura ROI non riuscita. ${error.message}`);
+      return false;
+    }
+    if (this._roiState !== st || st.huProfile !== profile) return false;
+    for (const entry of responses) {
+      if (!entry) continue;
+      const { roi, resp } = entry;
+      roi.mean_hu = resp.mean_hu;
+      if (st.module === "ctp682") {
+        const { nominal_hu, hu_min, hu_max, delta_to_range_hu, passed } = resp;
+        Object.assign(roi, { nominal_hu, hu_min, hu_max, delta_to_range_hu, passed });
+      }
+    }
 
     // Re-assign material names based on measured HU (greedy, most distinctive first)
-    this._reassignMaterialNames();
+    if (st.module !== "ctp682") this._reassignMaterialNames();
 
     this._drawOverlay();
     this._updateRoiTable();
+    return true;
   },
 
   _reassignMaterialNames() {
@@ -1196,6 +1296,7 @@ const Step4 = {
     // In PSF mode, click adds pin
     if (st.mode === "psf") {
       const pinType = document.getElementById("psf-pin-type")?.value || "bead_0.28";
+      if (st.module === "ctp682") st.psfPins = st.psfPins.filter(pin => pin.type !== pinType);
       st.psfPins.push({ rc: [row, col], type: pinType });
       this._drawOverlay();
       this._updatePlacedItems();
@@ -1396,16 +1497,28 @@ const Step4 = {
 
     // Add new ROI — measure HU with circular ROI to identify material
     const rpx = st.rois.length > 0 ? (st.rois[0].meas_radius_px || st.rois[0].radius_px || 4) : 4;
-    API.measureRoi(st.module, row, col, rpx).then(resp => {
+    const original = st.module === "ctp682" && st.originalRois.find(roi =>
+      roi.name !== "Water" && Math.hypot(col - roi.col, row - roi.row) <= roi.radius_px
+      && !st.rois.some(placed => placed.name === roi.name));
+    if (st.module === "ctp682" && !original) return;
+    const profile = st.huProfile;
+    API.measureRoi(st.module, row, col, original?.meas_radius_px || rpx, original?.name, profile).then(resp => {
+      if (this._roiState !== st || st.huProfile !== profile) return;
       const hu = resp.mean_hu;
-      const name = this._identifyMaterial(hu);
+      const name = original?.name || this._identifyMaterial(hu);
       st.rois.push({
+        ...original,
         name: name,
         row: row,
         col: col,
         radius_px: st.rois.length > 0 ? st.rois[0].radius_px : 7,
-        meas_radius_px: rpx,
+        meas_radius_px: original?.meas_radius_px || rpx,
         mean_hu: hu,
+        passed: resp.passed,
+        ...(original && {
+          nominal_hu: resp.nominal_hu, hu_min: resp.hu_min, hu_max: resp.hu_max,
+          delta_to_range_hu: resp.delta_to_range_hu,
+        }),
       });
       this._drawOverlay();
       this._updateRoiTable();
@@ -1435,6 +1548,25 @@ const Step4 = {
   // ── Module-specific bindings ────────────────────────────────────────────
 
   _bindSensitometry(mod, idx) {
+    const profileControl = document.getElementById("ctp682-hu-profile");
+    profileControl?.addEventListener("change", async () => {
+      const st = this._roiState;
+      if (st?.module !== "ctp682") return;
+      const previous = st.huProfile;
+      st.huProfile = profileControl.value;
+      profileControl.disabled = true;
+      const measured = await this._remeasureAllHU();
+      if (this._roiState !== st) return;
+      profileControl.disabled = false;
+      if (measured) {
+        this._ctp682HuProfile = st.huProfile;
+        this._scheduleAutoAnalysis(mod, () => this._buildSensitometryKwargs());
+      } else {
+        st.huProfile = previous;
+        profileControl.value = previous;
+      }
+    });
+
     // Mode buttons
     document.querySelectorAll(".mode-btn").forEach(btn => {
       btn.addEventListener("click", () => {
@@ -1458,7 +1590,9 @@ const Step4 = {
           rampStatus?.classList.remove("hidden");
           distPanel?.classList.add("hidden");
         } else if (mode === "psf") {
-          instr.textContent = "Click per posizionare pin PSF/MTF.";
+          instr.textContent = mod === "ctp682"
+            ? "Verifica i pin proposti. Scegli un tipo e clicca al centro del pin per correggerlo."
+            : "Click per posizionare pin PSF/MTF.";
           psfPanel?.classList.remove("hidden");
           rampStatus?.classList.add("hidden");
           distPanel?.classList.add("hidden");
@@ -1484,7 +1618,7 @@ const Step4 = {
     // Rot=0 button — reset to nominal calibrated rotation
     document.getElementById("btn-rot-zero")?.addEventListener("click", () => {
       // Reload ROI positions from backend (which applies PHANTOM_ROTATION_DEG)
-      this._initInteractiveRois(mod);
+      this._initInteractiveRois(mod, false);
     });
 
     // Mirror button
@@ -1516,8 +1650,33 @@ const Step4 = {
       if (this._roiState) {
         this._roiState.psfPins = [];
         this._drawOverlay();
+        this._updatePlacedItems();
         this._scheduleAutoAnalysis(mod, () => this._buildSensitometryKwargs());
       }
+    });
+
+    document.getElementById("btn-auto-psf")?.addEventListener("click", () => {
+      const st = this._roiState;
+      if (!st) return;
+      st.psfPins = st.psfSuggestions.map(pin => ({ ...pin, rc: [...pin.rc] }));
+      this._drawOverlay();
+      this._updatePlacedItems();
+      UI.setStatus(`Pin PSF proposti: ${st.psfPins.length}/3. Verifica le posizioni sull’immagine.`);
+      this._scheduleAutoAnalysis(mod, () => this._buildSensitometryKwargs());
+    });
+
+    document.getElementById("include-water-roi")?.addEventListener("change", (event) => {
+      const st = this._roiState;
+      if (!st?.waterRoi) return;
+      st.rois = st.rois.filter(roi => roi.name !== "Water");
+      st.originalRois = st.originalRois.filter(roi => roi.name !== "Water");
+      if (event.target.checked) {
+        st.rois.push({ ...st.waterRoi });
+        st.originalRois.push({ ...st.waterRoi });
+      }
+      this._drawOverlay();
+      this._updateRoiTable();
+      this._scheduleAutoAnalysis(mod, () => this._buildSensitometryKwargs());
     });
 
     // Clear distance measurement
@@ -1532,7 +1691,7 @@ const Step4 = {
 
     // Auto ROI — reload from backend
     document.getElementById("btn-auto-roi")?.addEventListener("click", () => {
-      this._initInteractiveRois(mod).then(() => {
+      this._initInteractiveRois(mod, false).then(() => {
         this._scheduleAutoAnalysis(mod, () => this._buildSensitometryKwargs());
       });
     });
@@ -1541,6 +1700,7 @@ const Step4 = {
     document.getElementById("btn-analyze-mod")?.addEventListener("click", () => {
       const kwargs = {};
       if (this._roiState) {
+        if (mod === "ctp682") kwargs.hu_profile = this._roiState.huProfile;
         console.log("[ANALYZE] roiState ramp1:", this._roiState.ramp1Points, "ramp2:", this._roiState.ramp2Points, "psf:", this._roiState.psfPins?.length);
         if (this._roiState.psfPins.length > 0) kwargs.psf_pins = this._roiState.psfPins;
         if (this._roiState.rampPoints.length >= 2) kwargs.ramp_rect = this._roiState.rampPoints;
@@ -1556,11 +1716,11 @@ const Step4 = {
           kwargs.spacing_z_r2_mm = parseFloat(document.getElementById("bead-spacing-r2")?.value || 0.25);
           kwargs.bead_threshold = parseInt(document.getElementById("bead-threshold")?.value || 50) / 100.0;
         }
-        if (this._roiState.rois.length > 0) {
+        if (this._roiState.rois.length > 0 || mod === "ctp682") {
           kwargs.roi_positions = this._roiState.rois.map(r => ({
             name: r.name,
-            row: r.row,
-            col: r.col,
+            row: Math.round(r.row),
+            col: Math.round(r.col),
             radius_px: r.meas_radius_px || r.radius_px || 4,
             nominal_hu: r.nominal_hu,
           }));
@@ -1578,6 +1738,7 @@ const Step4 = {
     document.getElementById("btn-reset-mod")?.addEventListener("click", () => {
       delete AppState.results[mod];
       delete this._persistedState[mod];
+      if (mod === "ctp682") this._roiState = null;
       this._setTabStatus(mod, null);
       document.getElementById("mod-results-area").innerHTML = "";
       const btn = document.getElementById("btn-analyze-mod");
@@ -2509,7 +2670,7 @@ const Step4 = {
     try {
       const resp = await API.analyzeModule(mod, kwargs);
       const type = this._getModuleType(mod);
-      if (type === "sensitometry") this._mergeLiveSensitometryResult(resp);
+      if (type === "sensitometry" && mod !== "ctp682") this._mergeLiveSensitometryResult(resp);
       AppState.results[mod] = resp;
 
       // For sensitometry and slicethickness: keep interactive ROIs, don't replace with overlay image
@@ -2634,10 +2795,12 @@ const Step4 = {
 
   _renderSensitometry(r) {
     let html = "";
+    const is682 = r.insert_ranges_passed !== undefined;
     if (r.inserts && r.inserts.length > 0) {
-      html += `<div class="result-section"><h4>Inserti HU</h4>
+      html += `<div class="result-section"><h4>Inserti HU${is682 ? ` · ${UI.huProfileLabel(r.hu_profile)}` : ""}</h4>
         <table class="sensitometry-table"><thead><tr>
-          <th>Materiale</th><th>Misurato</th><th>Nominale</th><th>Δ</th><th>Esito</th>
+          <th>Materiale</th><th>Misurato</th><th>Nominale</th>
+          ${is682 ? "<th>Δ dal range (HU)</th><th>Range HU</th>" : "<th>Δ</th>"}<th>Esito</th>
         </tr></thead><tbody>`;
       for (const ins of r.inserts) {
         const d = (ins.mean_val||0) - (ins.nominal_hu||0);
@@ -2646,8 +2809,9 @@ const Step4 = {
         html += `<tr><td class="material-name">${ins.name||"—"}</td>
           <td class="hu-value">${UI.fmt(ins.mean_val,1)}</td>
           <td class="hu-nominal">${UI.fmt(ins.nominal_hu,0)}</td>
-          <td class="delta ${cls}">${d>=0?"+":""}${UI.fmt(d,1)}</td>
-          <td>${UI.passIcon(ins.passed)}</td></tr>`;
+          <td class="delta ${cls}">${is682 ? UI.fmtHuRangeDelta(ins) : (d >= 0 ? "+" : "") + UI.fmt(d,1)}</td>
+          ${is682 ? `<td>[${ins.hu_min}, ${ins.hu_max}]</td>` : ""}
+          <td>${is682 ? UI.huRangeStatus(ins.passed) : UI.passIcon(ins.passed)}</td></tr>`;
       }
       html += `</tbody></table>
         <div id="chart-linearity"></div></div>`;
@@ -2713,7 +2877,9 @@ const Step4 = {
     // Render charts after DOM update
     setTimeout(() => {
       if (r.inserts && r.inserts.length > 0) {
-        const chart = Charts.linearityChart({ inserts: r.inserts }, { r2: r.linearity_r2 });
+        const chart = Charts.linearityChart({ inserts: r.inserts }, {
+          r2: r.linearity_r2, materialRanges: r.insert_ranges_passed !== undefined,
+        });
         if (chart) document.getElementById("chart-linearity")?.appendChild(chart);
       }
       if ((r.psf_mtf_freq || r.psf_mtf_values) && (r.psf_mtf_50 || r.psf_mtf50)) {
@@ -2722,7 +2888,7 @@ const Step4 = {
           mtf50: r.psf_mtf_50 || r.psf_mtf50 || 0,
           mtf10: r.psf_mtf_10 || r.psf_mtf10 || 0,
           perType: r.psf_mtf_per_type,
-        }, { freqUnit: "lp/cm" });
+        }, { freqUnit: "lp/cm", wireColor: r.insert_ranges_passed !== undefined ? "#facc15" : undefined });
         if (chart) document.getElementById("chart-mtf-psf")?.appendChild(chart);
 
         // Per-type MTF table (if available)
@@ -2936,7 +3102,7 @@ const Step4 = {
 
   _modulePassedOverall(r) {
     if (!r) return false;
-    // For sensitometry: use linearity_passed (R² based), not individual insert pass/fail
+    if (r.insert_ranges_passed === false) return false;
     if (r.linearity_passed !== undefined) return r.linearity_passed;
     if (r.passed !== undefined) return r.passed;
     if (r.max_visible_lp_cm !== undefined) return true;

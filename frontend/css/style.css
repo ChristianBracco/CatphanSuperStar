@@ -1140,6 +1140,44 @@ tr.row-excluded td {
   flex-shrink: 0;
 }
 
+.folder-picker {
+  margin: auto;
+  padding: 0;
+  color: var(--text-primary);
+}
+
+.folder-picker:not([open]) {
+  display: none;
+}
+
+.folder-picker::backdrop {
+  background: rgba(0, 0, 0, 0.6);
+  backdrop-filter: blur(4px);
+}
+
+.folder-picker .fb-list {
+  min-height: 0;
+}
+
+.folder-picker .fb-item {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+.folder-picker .fb-item:hover {
+  background: var(--bg-hover);
+}
+
+.folder-picker .fb-actions {
+  justify-content: flex-end;
+  flex-wrap: wrap;
+}
+
 /* ═══════════════════════════════════════════════════════════════════════════
    CANVAS ZOOM & OVERFLOW
    ═══════════════════════════════════════════════════════════════════════════ */

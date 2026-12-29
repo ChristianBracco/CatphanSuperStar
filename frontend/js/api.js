@@ -189,16 +189,19 @@ previewRoi(module, wl = null, ww = null) {
     return this.get(`/pixel-value/${module}?row=${row}&col=${col}`);
   },
 
-  measureRoi(module, row, col, radiusPx = 4) {
-    return this.get(`/measure-roi/${module}?row=${row}&col=${col}&radius_px=${radiusPx}`);
+  measureRoi(module, row, col, radiusPx = 4, material = null, huProfile = null) {
+    const materialQuery = material ? `&material=${encodeURIComponent(material)}` : "";
+    const profileQuery = huProfile ? `&hu_profile=${encodeURIComponent(huProfile)}` : "";
+    return this.get(`/measure-roi/${module}?row=${row}&col=${col}&radius_px=${radiusPx}${materialQuery}${profileQuery}`);
   },
 
   measureDistance(module, r1, c1, r2, c2) {
     return this.get(`/measure-distance/${module}?r1=${r1}&c1=${c1}&r2=${r2}&c2=${c2}`);
   },
 
-  getRoiPositions(module) {
-    return this.get(`/roi-positions/${module}`);
+  getRoiPositions(module, huProfile = null) {
+    const query = huProfile ? `?hu_profile=${encodeURIComponent(huProfile)}` : "";
+    return this.get(`/roi-positions/${module}${query}`);
   },
 
   getRampProfile(module, rect, spacingZMm = 1.0, threshold = 0.5) {

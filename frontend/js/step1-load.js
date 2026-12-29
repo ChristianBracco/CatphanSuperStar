@@ -72,190 +72,104 @@ const Step1 = {
     }
   },
 
-  /**
-   * Pick a folder. In browser mode, uses showDirectoryPicker which opens
-   * the native OS dialog. When multiple matches are found, shows an
-   * inline selector (not a prompt).
-   */
   async pickFolder(targetInputId) {
-    // 1. Electron native dialog
-    if (window.electronAPI && window.electronAPI.pickFolder) {
-      const folder = await window.electronAPI.pickFolder({
-        title: targetInputId === "input-dir"
-          ? "Seleziona cartella DICOM" : "Seleziona cartella output"
-      });
-      if (folder) {
-        document.getElementById(targetInputId).value = folder;
-        document.getElementById(targetInputId).dispatchEvent(new Event("input"));
-      }
-      return;
-    }
+    const input = document.getElementById(targetInputId);
+    const title = targetInputId === "input-dir"
+      ? "Seleziona cartella DICOM" : "Seleziona cartella output";
 
-    // 2. File System Access API — native OS dialog
-    if (window.showDirectoryPicker) {
+    const folder = window.electronAPI?.pickFolder
+      ? await window.electronAPI.pickFolder({ title })
+      : await this._browseFolder(title, input.value.trim());
+
+    if (folder) {
+      input.value = folder;
+      input.dispatchEvent(new Event("input"));
+    }
+  },
+
+  _browseFolder(title, initialPath) {
+    const dialog = document.createElement("dialog");
+    dialog.className = "folder-browser-modal folder-picker";
+    dialog.setAttribute("aria-labelledby", "folder-picker-title");
+    dialog.innerHTML = `
+      <div class="fb-header">
+        <h3 id="folder-picker-title"></h3>
+      </div>
+      <div class="fb-path-bar">
+        <button type="button" class="btn btn-secondary btn-xs fb-roots">Posizioni</button>
+        <button type="button" class="btn btn-secondary btn-xs fb-parent">Sali</button>
+        <span class="fb-selected-path"></span>
+      </div>
+      <div class="fb-list" tabindex="-1" aria-label="Cartelle"></div>
+      <div class="fb-message fb-empty" role="status" hidden></div>
+      <form method="dialog" class="fb-footer fb-actions">
+        <button class="btn btn-secondary" value="cancel">Annulla</button>
+        <button class="btn btn-primary fb-confirm" value="select" disabled>Seleziona cartella</button>
+      </form>
+    `;
+
+    dialog.querySelector("h3").textContent = title;
+    const roots = dialog.querySelector(".fb-roots");
+    const parent = dialog.querySelector(".fb-parent");
+    const pathLabel = dialog.querySelector(".fb-selected-path");
+    const list = dialog.querySelector(".fb-list");
+    const message = dialog.querySelector(".fb-message");
+    const confirm = dialog.querySelector(".fb-confirm");
+    let location = null;
+    let loading = false;
+
+    const navigate = async (path) => {
+      if (loading) return;
+      loading = true;
+      roots.disabled = parent.disabled = confirm.disabled = true;
+      list.inert = true;
+      message.textContent = "Caricamento…";
+      message.hidden = false;
+
       try {
-        const dirHandle = await window.showDirectoryPicker({ mode: "read" });
-        const folderName = dirHandle.name;
-        const resolvedPath = await this._resolveFolder(folderName);
-        if (resolvedPath) {
-          document.getElementById(targetInputId).value = resolvedPath;
-          document.getElementById(targetInputId).dispatchEvent(new Event("input"));
+        const result = await API.browseFolder(path);
+        if (!dialog.open) return;
+        location = result;
+        pathLabel.textContent = location.current;
+        pathLabel.title = location.current;
+        list.replaceChildren();
+        for (const folder of location.folders) {
+          const button = document.createElement("button");
+          button.type = "button";
+          button.className = "fb-item";
+          button.textContent = folder.name;
+          button.title = folder.path;
+          button.addEventListener("click", () => navigate(folder.path));
+          list.appendChild(button);
         }
-      } catch (err) {
-        if (err.name !== "AbortError") {
-          console.warn("showDirectoryPicker error:", err);
-        }
+        list.scrollTop = 0;
+        message.textContent = "Nessuna sottocartella.";
+        message.hidden = location.folders.length > 0;
+      } catch (error) {
+        message.textContent = `Impossibile aprire la cartella. ${error.message}`;
+      } finally {
+        loading = false;
+        list.inert = false;
+        roots.disabled = location?.is_root === true;
+        parent.disabled = !location?.current;
+        confirm.disabled = !location?.current;
+        if (dialog.open) list.focus();
       }
-      return;
-    }
+    };
 
-    // 3. Fallback: focus the text input for manual entry
-    document.getElementById(targetInputId).focus();
-  },
-
-  /**
-   * Resolve a folder name to an absolute path via the backend.
-   * If multiple matches, shows an inline picker (not a browser prompt).
-   */
-  async _resolveFolder(folderName) {
-    try {
-      const resp = await API.get(
-        `/resolve-folder?name=${encodeURIComponent(folderName)}`
-      );
-
-      if (!resp.matches || resp.matches.length === 0) {
-        // No match — let user type manually
-        return this._showPathPrompt(folderName, []);
-      }
-
-      if (resp.matches.length === 1) {
-        // Single match — use it directly
-        return resp.matches[0];
-      }
-
-      // Multiple matches — show inline picker
-      return this._showPathPicker(folderName, resp.matches);
-    } catch {
-      return this._showPathPrompt(folderName, []);
-    }
-  },
-
-  /**
-   * Show an inline path picker when multiple folders match.
-   * Returns a Promise that resolves with the selected path.
-   */
-  _showPathPicker(folderName, matches) {
+    roots.addEventListener("click", () => navigate(""));
+    parent.addEventListener("click", () => navigate(location.parent));
     return new Promise((resolve) => {
-      const overlay = document.createElement("div");
-      overlay.className = "folder-browser-overlay";
-      overlay.innerHTML = `
-        <div class="folder-browser-modal" style="width:500px;">
-          <div class="fb-header">
-            <h3>Seleziona cartella "${folderName}"</h3>
-            <button class="btn btn-xs fb-close">✕</button>
-          </div>
-          <div class="fb-list" style="padding:12px;"></div>
-          <div class="fb-footer">
-            <span class="fb-selected-path">Clicca per selezionare</span>
-            <div class="fb-actions">
-              <button class="btn btn-secondary fb-cancel">Annulla</button>
-            </div>
-          </div>
-        </div>
-      `;
-
-      const list = overlay.querySelector(".fb-list");
-      const close = () => { document.body.removeChild(overlay); };
-
-      matches.forEach((path) => {
-        const item = document.createElement("div");
-        item.className = "fb-item";
-        item.style.cursor = "pointer";
-        item.innerHTML = `<span class="fb-icon">📁</span>
-          <span class="fb-name" style="font-family:var(--font-mono);font-size:12px;">
-            ${path}
-          </span>`;
-        item.addEventListener("click", () => {
-          close();
-          resolve(path);
-        });
-        list.appendChild(item);
-      });
-
-      overlay.querySelector(".fb-close").addEventListener("click", () => {
-        close(); resolve(null);
-      });
-      overlay.querySelector(".fb-cancel").addEventListener("click", () => {
-        close(); resolve(null);
-      });
-      overlay.addEventListener("click", (e) => {
-        if (e.target === overlay) { close(); resolve(null); }
-      });
-
-      document.body.appendChild(overlay);
+      dialog.addEventListener("close", () => {
+        dialog.remove();
+        resolve(dialog.returnValue === "select" ? location?.current : null);
+      }, { once: true });
+      document.body.appendChild(dialog);
+      dialog.showModal();
+      navigate(initialPath);
     });
   },
 
-  /**
-   * Simple prompt fallback when no matches found.
-   */
-  _showPathPrompt(folderName, matches) {
-    return new Promise((resolve) => {
-      const overlay = document.createElement("div");
-      overlay.className = "folder-browser-overlay";
-      overlay.innerHTML = `
-        <div class="folder-browser-modal" style="width:480px;">
-          <div class="fb-header">
-            <h3>Percorso per "${folderName}"</h3>
-            <button class="btn btn-xs fb-close">✕</button>
-          </div>
-          <div style="padding:16px;">
-            <p style="color:var(--text-secondary);font-size:12px;margin-bottom:12px;">
-              Inserisci il percorso assoluto della cartella:
-            </p>
-            <input type="text" id="path-prompt-input"
-              style="width:100%;font-family:var(--font-mono);font-size:13px;"
-              placeholder="/percorso/alla/cartella" />
-          </div>
-          <div class="fb-footer">
-            <span></span>
-            <div class="fb-actions">
-              <button class="btn btn-secondary fb-cancel">Annulla</button>
-              <button class="btn btn-primary fb-confirm">OK</button>
-            </div>
-          </div>
-        </div>
-      `;
-
-      const close = () => { document.body.removeChild(overlay); };
-      const input = overlay.querySelector("#path-prompt-input");
-
-      overlay.querySelector(".fb-confirm").addEventListener("click", () => {
-        const val = input.value.trim();
-        close();
-        resolve(val || null);
-      });
-      input.addEventListener("keydown", (e) => {
-        if (e.key === "Enter") {
-          const val = input.value.trim();
-          close();
-          resolve(val || null);
-        }
-      });
-      overlay.querySelector(".fb-close").addEventListener("click", () => {
-        close(); resolve(null);
-      });
-      overlay.querySelector(".fb-cancel").addEventListener("click", () => {
-        close(); resolve(null);
-      });
-      overlay.addEventListener("click", (e) => {
-        if (e.target === overlay) { close(); resolve(null); }
-      });
-
-      document.body.appendChild(overlay);
-      setTimeout(() => input.focus(), 100);
-    });
-  },
 
   async loadDicom() {
     const inputDir = document.getElementById("input-dir").value.trim();

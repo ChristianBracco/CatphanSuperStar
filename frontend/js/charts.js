@@ -152,7 +152,11 @@ const Charts = {
     this._text(svg, w - pad.right + 2, toY(0.1) + 3, "10%", { size: "7", fill: this.COLORS.red });
 
     // Per-type curves (dashed)
-    const typeColors = { "bead_0.28": this.COLORS.pink, "bead_0.18": this.COLORS.cyan, "wire_0.05": this.COLORS.orange };
+    const typeColors = {
+      "bead_0.28": this.COLORS.pink,
+      "bead_0.18": this.COLORS.cyan,
+      "wire_0.05": opts.wireColor || this.COLORS.orange,
+    };
     if (data.perType) {
       for (const [ptype, td] of Object.entries(data.perType)) {
         if (!td.freq || !td.mtf) continue;
@@ -220,14 +224,16 @@ const Charts = {
     this._line(svg, toX(vMin), toY(vMin), toX(vMax), toY(vMax), this.COLORS.axis, 1, "4,3");
 
     // Tolerance band ±40 HU
-    const bandPts = [
+    if (!opts.materialRanges) {
+      const bandPts = [
       `${toX(vMin)},${toY(vMin + 40)}`, `${toX(vMax)},${toY(vMax + 40)}`,
       `${toX(vMax)},${toY(vMax - 40)}`, `${toX(vMin)},${toY(vMin - 40)}`
-    ].join(" ");
-    const poly = document.createElementNS("http://www.w3.org/2000/svg", "polygon");
-    poly.setAttribute("points", bandPts);
-    poly.setAttribute("fill", "rgba(34,197,94,0.08)"); poly.setAttribute("stroke", "none");
-    svg.appendChild(poly);
+      ].join(" ");
+      const poly = document.createElementNS("http://www.w3.org/2000/svg", "polygon");
+      poly.setAttribute("points", bandPts);
+      poly.setAttribute("fill", "rgba(34,197,94,0.08)"); poly.setAttribute("stroke", "none");
+      svg.appendChild(poly);
+    }
 
     // Data points
     for (const ins of inserts) {

@@ -51,29 +51,6 @@ from skimage.filters import sobel
 from catphan700.modules import ctp682 as _ctp682
 
 
-# ══════════════════════════════════════════════════════════════════════════
-# COORDINATE ROI PRECISE DA CALIBRAZIONE MANUALE (Christian Bracco, 2026)
-# ══════════════════════════════════════════════════════════════════════════
-
-# Coordinate polari misurate su phantom Catphan 700 reale dopo aggiustamento manuale
-# Angolo in gradi (0° = ore 3, senso antiorario) - sistema coordinate matematico
-# Distanza in mm dal centro phantom (invariante rispetto a pixel spacing)
-# Fonte: HS134771-CT_CT_Head_CATPhan_8.6, z=-3mm, dopo correzione manuale ROI
-
-ROI_CALIBRATED_COORDS = {
-    "Bone 50%":    {"angle_deg":  16.8, "dist_mm": 54.7},
-    "Acrylic":     {"angle_deg":  62.5, "dist_mm": 56.8},
-    "Air":         {"angle_deg":  92.0, "dist_mm": 57.8},
-    "PMP":         {"angle_deg": 123.0, "dist_mm": 69.7},
-    "Lung #7112":  {"angle_deg": 165.3, "dist_mm": 69.3},
-    "Delrin":      {"angle_deg": 194.1, "dist_mm": 66.6},
-    "Polystyrene": {"angle_deg": 237.9, "dist_mm": 57.7},
-    "Teflon":      {"angle_deg": 267.6, "dist_mm": 57.9},
-    "Bone 20%":    {"angle_deg": 299.6, "dist_mm": 58.0},
-    "LDPE":        {"angle_deg": 344.5, "dist_mm": 55.4},
-}
-
-
 from catphan700.modules import ctp712 as _ctp712
 from catphan600.modules import ctp515 as _ctp515
 from catphan700.modules import ctp714 as _ctp714
@@ -1405,19 +1382,19 @@ class Ctp682RoiReviewWindow:
       Drag ROI gialla       → sposta singola ROI
       Click destro ROI      → rimuove ROI
       Reset Densitometria   → azzera le ROI sensitometria
-      Bottone "Auto"        → ripristina posizioni nominali (rot. -161.5°)
+      Bottone "Auto"        → riallinea gli inserti al fantoccio
       Bottone "Calcola"     → conferma
     """
 
     _CENTER_HIT_PX = 18
     _ROI_HIT_PX    = 8
 
-    _TABLE_COLS   = ("Nome", "Row", "Col", "Ang°", "Dist mm", "HU mis.", "HU rif.", "ΔHU")
+    _TABLE_COLS   = ("Nome", "Row", "Col", "Ang°", "Dist mm", "HU mis.", "Range HU", "Δ range")
     _TABLE_WIDTHS = (    90,    46,    46,     50,        58,        52,       52,     50)
 
     # Tipi di pin PSF disponibili
     _PSF_TYPES  = ["bead_0.28", "wire_0.05", "bead_0.18"]
-    _PSF_COLORS = {"bead_0.28": "#e879f9", "wire_0.05": "#fb923c", "bead_0.18": "#38bdf8"}
+    _PSF_COLORS = _ctp682.PSF_PIN_COLORS
     _PSF_LABELS = {"bead_0.28": "Bead 0.28mm", "wire_0.05": "Wire 0.05mm", "bead_0.18": "Bead 0.18mm"}
 
     def __init__(self, sl):
@@ -1460,7 +1437,7 @@ class Ctp682RoiReviewWindow:
         self.win.resizable(True, True)
         self._build_ui()
         self._auto_place()
-        self._draw()
+        self._propose_psf_pins()
         init_tk_root().wait_window(self.win)
 
     # ── Misure HU e assegnazione materiali ───────────────────────────────────
@@ -1469,38 +1446,6 @@ class Ctp682RoiReviewWindow:
         mask = _ctp682._mask_circle(self.arr.shape, (row, col), self._r_roi)
         vals = self.arr[mask]
         return float(np.mean(vals)) if vals.size > 0 else 0.0
-
-    def _reassign_all(self):
-        mat_by_hu  = sorted(_ctp682.HU_NOMINAL.keys(),
-                            key=lambda n: _ctp682.HU_NOMINAL[n][0])
-        pos_sorted = sorted(range(len(self.positions)),
-                            key=lambda i: self.positions[i]["mean_hu"])
-        used = set()
-        for i in pos_sorted:
-            p    = self.positions[i]
-            best = min(
-                (n for n in mat_by_hu if n not in used),
-                key=lambda n: abs(p["mean_hu"] - _ctp682.HU_NOMINAL[n][0]),
-                default=None
-            )
-            if best:
-                used.add(best)
-                p["name"]   = best
-                p["nom_hu"] = _ctp682.HU_NOMINAL[best][0]
-
-    def _assign_name_new(self, mean_hu):
-        used = {p["name"] for p in self.positions}
-        best = min(
-            ((n, v) for n, v in _ctp682.HU_NOMINAL.items() if n not in used),
-            key=lambda kv: abs(mean_hu - kv[1][0]),
-            default=None
-        )
-        if best:
-            return best[0], best[1][0]
-        n, v = min(_ctp682.HU_NOMINAL.items(), key=lambda kv: abs(mean_hu - kv[1][0]))
-        return n, v[0]
-
-    # ── Posizionamento ────────────────────────────────────────────────────────
 
     def _compute_offsets(self):
         cy, cx = self._center
@@ -1517,77 +1462,36 @@ class Ctp682RoiReviewWindow:
             p["row"]     = int(round(cy + ro))
             p["col"]     = int(round(cx + co))
             p["mean_hu"] = self._measure_hu(p["row"], p["col"])
-        self._reassign_all()
 
     def _auto_place(self):
-        """
-        Posiziona automaticamente le ROI usando angoli e distanze calibrate.
-        Le coordinate polari (angolo, distanza) sono state misurate su phantom reale
-        e sono invarianti rispetto alla posizione del centro.
-        """
-        # Centro phantom attuale (trovato dinamicamente)
-        cy, cx = self._center  # (row, col)
-        
-        # Pixel spacing della slice corrente
-        ps = self.ps
-        
-        self.positions = []
-        
-        for name, coords in ROI_CALIBRATED_COORDS.items():
-            # Angolo e distanza calibrati
-            angle_deg = coords["angle_deg"]
-            dist_mm = coords["dist_mm"]
-            
-            # Converti angolo in radianti
-            # Sistema coordinate immagini: angolo 0° = destra (col+), 90° = alto (row-)
-            angle_rad = np.deg2rad(angle_deg)
-            
-            # Converti distanza mm in pixel
-            dist_px = dist_mm / ps
-            
-            # Calcola offset polare → cartesiano
-            # NOTA: in coordinate immagine, row cresce verso il BASSO
-            # quindi sin(ang) va con segno negativo per row
-            delta_col = dist_px * np.cos(angle_rad)
-            delta_row = -dist_px * np.sin(angle_rad)  # negativo perché row cresce in basso
-            
-            # Posizione assoluta
-            row_curr = cy + delta_row
-            col_curr = cx + delta_col
-            
-            # Clamp ai bordi immagine
-            row_curr = max(self._r_roi, min(self.arr.shape[0] - self._r_roi, row_curr))
-            col_curr = max(self._r_roi, min(self.arr.shape[1] - self._r_roi, col_curr))
-            
-            # Misura HU nella posizione calcolata
-            mean_hu = self._measure_hu(row_curr, col_curr)
-            
-            # Trova l'HU nominale dal modulo ctp682
-            if hasattr(_ctp682, 'HU_NOMINAL') and name in _ctp682.HU_NOMINAL:
-                nom_hu = _ctp682.HU_NOMINAL[name][0]
-            else:
-                # Fallback: stima da HU misurato
-                nom_hu = mean_hu
-            
-            self.positions.append({
-                "name": name,
-                "row": row_curr,
-                "col": col_curr,
-                "radius_px": self._r_roi,
-                "nom_hu": nom_hu,
-                "mean_hu": mean_hu,
-            })
-        
-        # Riassegna nomi basandosi su HU misurati (per gestire eventuali flip/rotazioni)
-        self._reassign_all()
+        layout = _ctp682.locate_ctp682_rois(self.arr, self._center, self.ps, self.sl.is_hu)
+        self._layout_positions = layout["inserts"]
+        self._water_position = layout["water"]
+        self._psf_suggestions = layout["pins"]
+        self.positions = [self._measured_position(pos) for pos in self._layout_positions]
+        if self._water_var.get() and self._water_position:
+            self.positions.append(self._measured_position(self._water_position))
+        if self._water_position is None:
+            self._water_var.set(False)
+        self._water_checkbox.config(state=tk.NORMAL if self._water_position else tk.DISABLED)
         self._compute_offsets()
-        
-        # Reset rotazione slider
         self._rot_deg = 0.0
-        if hasattr(self, "_rot_var"):
-            self._rot_var.set(0.0)
-            self._rot_lbl.config(text="0.0°")
+        self._rot_var.set(0.0)
+        self._rot_lbl.config(text="0.0°")
 
+    def _measured_position(self, pos):
+        return {**pos, "mean_hu": self._measure_hu(pos["row"], pos["col"])}
+
+    def _toggle_water(self):
+        self.positions = [pos for pos in self.positions if pos["name"] != "Water"]
+        if self._water_var.get() and self._water_position:
+            self.positions.append(self._measured_position(self._water_position))
+        self._compute_offsets()
+        self._draw()
+
+    def _propose_psf_pins(self):
+        self._psf_pins = [dict(pin) for pin in self._psf_suggestions]
+        self._draw()
 
     def _build_ui(self):
         from matplotlib.figure import Figure as MplFigure
@@ -1604,6 +1508,10 @@ class Ctp682RoiReviewWindow:
                                     bg="#1e3a5f", fg="#facc15",
                                     font=("Segoe UI", 10, "bold"))
         self._lbl_count.pack(side=tk.RIGHT, padx=12)
+        self._hu_profile = _ctp682.DEFAULT_HU_PROFILE
+        self._hu_profile_label = tk.StringVar(value=_ctp682.HU_PROFILE_LABELS[self._hu_profile])
+        tk.OptionMenu(frm_top, self._hu_profile_label, *_ctp682.HU_PROFILE_LABELS.values(),
+                      command=self._change_hu_profile).pack(side=tk.RIGHT, padx=8)
 
         # ── Selezione modalità click ───────────────────────────────────────────
         frm_mode = tk.Frame(self.win, bg="#0f172a", pady=4)
@@ -1672,6 +1580,8 @@ class Ctp682RoiReviewWindow:
                 selectcolor="#312e81", activebackground="#1e1b4b",
                 font=("Segoe UI", 9),
             ).pack(side=tk.LEFT, padx=6)
+        tk.Button(self._frm_psf_type, text="Proponi pin",
+                  command=self._propose_psf_pins).pack(side=tk.RIGHT, padx=8)
         tk.Button(self._frm_psf_type, text="Reset PSF", width=9,
                   fg="#e879f9", bg="#1e1b4b",
                   command=lambda: [self._psf_pins.clear(), self._draw()]
@@ -1680,6 +1590,11 @@ class Ctp682RoiReviewWindow:
         # ── Pulsanti azione ────────────────────────────────────────────────────
         frm_btn = tk.Frame(self.win)
         frm_btn.pack(fill=tk.X, pady=2)
+        self._water_var = tk.BooleanVar(value=False)
+        self._water_checkbox = tk.Checkbutton(
+            frm_btn, text="Misura fiala riempita d’acqua",
+            variable=self._water_var, command=self._toggle_water)
+        self._water_checkbox.pack(side=tk.LEFT, padx=8)
         tk.Button(frm_btn, text="✔  Calcola", width=14,
                   bg="#1a7f3c", fg="white", font=("Segoe UI", 10, "bold"),
                   command=self._on_confirm).pack(side=tk.LEFT, padx=8)
@@ -1867,11 +1782,10 @@ class Ctp682RoiReviewWindow:
             r, c    = int(round(pos["row"])), int(round(pos["col"]))
             rpx     = pos["radius_px"]
             hu      = pos["mean_hu"]
-            nom     = pos["nom_hu"]
-            delta   = hu - nom
-            tol     = _ctp682.HU_TOLERANCE_PER_MAT.get(pos["name"], _ctp682.HU_TOLERANCE)
-            ok      = abs(delta) <= tol
-            color   = "#22c55e" if ok else "#ef4444"
+            nom, hu_lo, hu_hi = _ctp682.HU_PROFILES[self._hu_profile][pos["name"]]
+            delta = _ctp682.delta_to_hu_range(hu, hu_lo, hu_hi) if self.sl.is_hu else None
+            ok = delta == 0 if self.sl.is_hu else None
+            color = "#22c55e" if ok is True else "#ef4444" if ok is False else "#60a5fa"
             dist_mm = math.hypot(r - cy, c - cx) * self.ps
             ang_deg = math.degrees(math.atan2(-(r - cy), c - cx)) % 360
             self.ax.add_patch(Circle((c, r), rpx, color=color, fill=False, lw=2.0))
@@ -1880,7 +1794,7 @@ class Ctp682RoiReviewWindow:
                 fontweight="bold",
                 bbox=dict(boxstyle="round,pad=0.1", fc="#00000099", ec="none"))
             self.ax.text(c, r,
-                f"{hu:.0f} / {nom:.0f}\n(\u0394{delta:+.0f})",
+                f"{hu:.1f} / {nom:.1f}\nΔ range {_ctp682.format_hu_range_delta(delta)}",
                 color="#aaffaa", fontsize=5.5, ha="center", va="center",
                 bbox=dict(boxstyle="round,pad=0.1", fc="#00000077", ec="none"))
             self.ax.text(c, r + rpx + 3,
@@ -1950,10 +1864,7 @@ class Ctp682RoiReviewWindow:
             ptype    = pin.get("type", "bead_0.28")
             color    = self._PSF_COLORS.get(ptype, "#e879f9")
             label    = self._PSF_LABELS.get(ptype, ptype)
-            r_px     = max(4, int(5.0 / self.ps))
-            self.ax.add_patch(Circle((pc, pr), r_px,
-                color=color, fill=False, lw=2, ls="-"))
-            self.ax.plot(pc, pr, ".", ms=4, color=color, zorder=5)
+            r_px = _ctp682.draw_psf_roi(self.ax, (pr, pc), self.ps, ptype)
             self.ax.text(pc + r_px + 3, pr, f"PSF{i+1} " + label,
                 color=color, fontsize=6.5, fontweight="bold",
                 va="center", ha="left",
@@ -2018,40 +1929,37 @@ class Ctp682RoiReviewWindow:
         if mode == "psf":
             if event.button == 1:
                 ptype = self._psf_type_var.get() if self._psf_type_var else "bead_0.28"
+                self._psf_pins = [pin for pin in self._psf_pins if pin["type"] != ptype]
                 self._psf_pins.append({
                     "rc"  : (int(round(yd)), int(round(xd))),
                     "type": ptype,
                 })
                 self._draw()
             elif event.button == 3 and self._psf_pins:
-                self._psf_pins.pop()
+                nearest = min(self._psf_pins, key=lambda pin: math.hypot(pin["rc"][0] - yd, pin["rc"][1] - xd))
+                if math.hypot(nearest["rc"][0] - yd, nearest["rc"][1] - xd) * self.ps <= _ctp682.PSF_ROI_HALF_MM:
+                    self._psf_pins.remove(nearest)
                 self._draw()
             return
 
         # ── Modalità Collocazione manuale ─────────────────────────────────────
-        # Click sinistro su area vuota → aggiunge ROI identificata da HU
+        # Ripristina l’inserto più vicino alla posizione registrata.
         if mode == "collocazione":
             if event.button == 1:
-                if len(self.positions) < len(_ctp682.HU_NOMINAL):
-                    cy, cx = self._center
-                    row, col = int(round(yd)), int(round(xd))
-                    dist_mm  = math.hypot(row - cy, col - cx) * self.ps
-                    if dist_mm <= _ctp682.PHANTOM_RADIUS_MM * 0.95:
-                        mean_hu = self._measure_hu(row, col)
-                        name, nom_hu = self._assign_name_new(mean_hu)
-                        self.positions.append({
-                            "name": name, "row": row, "col": col,
-                            "radius_px": self._r_roi,
-                            "nom_hu": nom_hu, "mean_hu": mean_hu,
-                        })
-                        self._compute_offsets()
-                        self._draw()
+                used = {pos["name"] for pos in self.positions}
+                nearest = min((pos for pos in self._layout_positions if pos["name"] not in used),
+                              key=lambda pos: math.hypot(pos["row"] - yd, pos["col"] - xd),
+                              default=None)
+                if nearest and math.hypot(nearest["row"] - yd, nearest["col"] - xd) * self.ps <= 8:
+                    pos = {**nearest, "row": int(round(yd)), "col": int(round(xd))}
+                    self.positions.append(self._measured_position(pos))
+                    self._compute_offsets()
+                    self._draw()
             elif event.button == 3:
                 idx = self._roi_at(xd, yd)
                 if idx is not None:
                     self.positions.pop(idx)
                     self._compute_offsets()
-                    self._reassign_all()
                     self._draw()
             return
 
@@ -2061,7 +1969,6 @@ class Ctp682RoiReviewWindow:
             if idx is not None:
                 self.positions.pop(idx)
                 self._compute_offsets()
-                self._reassign_all()
                 self._draw()
             return
 
@@ -2097,7 +2004,6 @@ class Ctp682RoiReviewWindow:
             pos["row"]     = int(round(yd - self._drag_off[1]))
             pos["mean_hu"] = self._measure_hu(pos["row"], pos["col"])
             self._compute_offsets()
-            self._reassign_all()
 
         self._draw()
 
@@ -2126,6 +2032,7 @@ class Ctp682RoiReviewWindow:
         """Azzera solo le ROI sensitometria (lascia ramp e PSF invariati)."""
         self.positions = []
         self._offsets  = []
+        self._water_var.set(False)
         self._draw()
 
     def _on_confirm(self):
@@ -2160,6 +2067,7 @@ class Ctp682RoiReviewWindow:
 
         self.result = {
             "positions"  : [dict(p) for p in self.positions],
+            "hu_profile" : self._hu_profile,
             "ramp_rect"  : ramp_rect,
             "bead_ramps" : bead_ramps,
             "psf_pins"   : list(self._psf_pins),
@@ -2172,11 +2080,16 @@ class Ctp682RoiReviewWindow:
         self._ramp_rect_pts  = []
         self._bead_ramp_pts  = [[], []]
         self._psf_pins       = []
+        self._water_var.set(False)
         self._draw()
 
     def _on_cancel(self):
         self.result = None
         self.win.destroy()
+
+    def _change_hu_profile(self, label):
+        self._hu_profile = next(key for key, name in _ctp682.HU_PROFILE_LABELS.items() if name == label)
+        self._draw()
 
     def _refresh_table(self):
         """Ricostruisce le righe della tabella laterale con i valori aggiornati."""
@@ -2199,29 +2112,27 @@ class Ctp682RoiReviewWindow:
         for i, pos in enumerate(positions_sorted):
             r, c    = pos["row"], pos["col"]
             hu      = pos["mean_hu"]
-            nom     = pos["nom_hu"]
-            delta   = hu - nom
-            tol     = _ctp682.HU_TOLERANCE_PER_MAT.get(pos["name"], _ctp682.HU_TOLERANCE)
-            ok      = abs(delta) <= tol
+            _, hu_lo, hu_hi = _ctp682.HU_PROFILES[self._hu_profile][pos["name"]]
+            delta = _ctp682.delta_to_hu_range(hu, hu_lo, hu_hi) if self.sl.is_hu else None
+            ok = delta == 0 if self.sl.is_hu else None
             dist_mm = math.hypot(r - cy, c - cx) * self.ps
             ang_deg = math.degrees(math.atan2(-(r - cy), c - cx)) % 360
 
             bg    = BG_EVEN if i % 2 == 0 else BG_ODD
-            fg_hu = "#22c55e" if ok else "#ef4444"
+            fg_hu = "#22c55e" if ok is True else "#ef4444" if ok is False else "#60a5fa"
 
             frm_r = tk.Frame(self._frm_rows, bg=bg)
             frm_r.pack(fill=tk.X)
 
-            hu_lo, hu_hi = _ctp682.HU_NOMINAL[pos["name"]][1], _ctp682.HU_NOMINAL[pos["name"]][2]
             cells = [
                 (pos["name"],              "#e2e8f0"),
                 (str(r),                   "#93c5fd"),
                 (str(c),                   "#93c5fd"),
                 (f"{ang_deg:.1f}",         "#fbbf24"),
                 (f"{dist_mm:.1f}",         "#fbbf24"),
-                (f"{hu:.0f}",              fg_hu),
-                (f"[{hu_lo:.0f}÷{hu_hi:.0f}]", "#64748b"),
-                (f"{delta:+.0f}",          fg_hu),
+                (f"{hu:.1f}",              fg_hu),
+                (f"[{hu_lo:g}÷{hu_hi:g}]", "#64748b"),
+                (_ctp682.format_hu_range_delta(delta), fg_hu),
             ]
             for (val, fg), col_w in zip(cells, self._TABLE_WIDTHS):
                 tk.Label(frm_r, text=val, bg=bg, fg=fg,
@@ -2244,9 +2155,11 @@ def review_and_analyze_ctp682(sl, output_dir):
     ramp_rect  = None
     bead_ramps = None
     psf_pins   = None
+    hu_profile = _ctp682.DEFAULT_HU_PROFILE
 
     if data:
-        positions  = data.get("positions")  or None
+        positions  = data.get("positions")
+        hu_profile = data.get("hu_profile", hu_profile)
         ramp_rect  = data.get("ramp_rect")  or None
         bead_ramps = data.get("bead_ramps") or None
         psf_pins   = data.get("psf_pins")   or None
@@ -2259,7 +2172,7 @@ def review_and_analyze_ctp682(sl, output_dir):
 
     res = _ctp682.analyze_ctp682(
         sl, positions=positions,
-        ramp_rect=ramp_rect, bead_ramps=bead_ramps, psf_pins=psf_pins)
+        ramp_rect=ramp_rect, bead_ramps=bead_ramps, psf_pins=psf_pins, hu_profile=hu_profile)
     img_path = _ctp682.plot_ctp682(sl, res, output_dir)
 
     # Immagine DICOM con rampe + pin PSF per 'Immagini Analizzate'
@@ -2583,7 +2496,7 @@ def _sensitometry_svg(r682, unit="HU") -> str:
       - Sfondo bianco, griglia grigio chiaro
       - Un punto colorato per materiale con valore HU annotato
       - Linea identità HU mis = HU nom (tratteggiata)
-      - Banda di tolleranza ±40 HU attorno alla identità
+      - Intervalli HU per materiale per CTP682
       - Legenda a due colonne
     """
     if not r682.inserts:
@@ -2645,17 +2558,25 @@ def _sensitometry_svg(r682, unit="HU") -> str:
             L.append(f'      text-anchor="middle" font-size="11" fill="#64748b">{tick}</text>' )
         tick += step
 
-    # Banda tolleranza ±40 HU attorno alla retta identità
-    _tol = 40.0
     x0 = _px(v_lo); x1 = _px(v_hi)
     y0 = _py(v_lo); y1 = _py(v_hi)
-    dt_x = _tol / v_range * chart_w
-    dt_y = _tol / v_range * chart_h
-    for sx, sy in [(+1, -1), (-1, +1)]:
-        pts = (f"{x0+sx*dt_x:.1f},{y0+sy*dt_y:.1f} "
-               f"{x1+sx*dt_x:.1f},{y1+sy*dt_y:.1f} "
-               f"{x1:.1f},{y1:.1f} {x0:.1f},{y0:.1f}")
-        L.append(f'<polygon points="{pts}" fill="#dbeafe" opacity="0.45"/>' )
+    ctp682 = hasattr(r682, "insert_ranges_passed")
+    if ctp682:
+        for roi in r682.inserts:
+            if roi.nominal_hu is not None and roi.hu_min is not None and roi.hu_max is not None:
+                x = _px(roi.nominal_hu)
+                L.append(f'<line x1="{x:.1f}" y1="{_py(roi.hu_min):.1f}" '
+                         f'x2="{x:.1f}" y2="{_py(roi.hu_max):.1f}" '
+                         f'stroke="#d97706" stroke-width="2"/>')
+    else:
+        _tol = 40.0
+        dt_x = _tol / v_range * chart_w
+        dt_y = _tol / v_range * chart_h
+        for sx, sy in [(+1, -1), (-1, +1)]:
+            pts = (f"{x0+sx*dt_x:.1f},{y0+sy*dt_y:.1f} "
+                   f"{x1+sx*dt_x:.1f},{y1+sy*dt_y:.1f} "
+                   f"{x1:.1f},{y1:.1f} {x0:.1f},{y0:.1f}")
+            L.append(f'<polygon points="{pts}" fill="#dbeafe" opacity="0.45"/>' )
 
     # Retta identità
     L.append(f'<line x1="{x0:.1f}" y1="{y0:.1f}" x2="{x1:.1f}" y2="{y1:.1f}" ')
@@ -2690,7 +2611,8 @@ def _sensitometry_svg(r682, unit="HU") -> str:
     L.append(f'<text x="{W//2}" y="40" text-anchor="middle" ')
     L.append(f'      font-size="11" fill="#94a3b8">')
     L.append(f'Cerchio verde = PASS &#10004; &nbsp; Rosso = FAIL &#10008;')
-    L.append(f' &nbsp; Banda ±{_tol:.0f} {unit}</text>' )
+    L.append(' &nbsp; Barre arancioni = intervalli HU</text>' if ctp682
+             else f' &nbsp; Banda ±{_tol:.0f} {unit}</text>')
     L.append(f'<text x="{PAD_L + chart_w//2}" y="{H-8}" ')
     L.append(f'      text-anchor="middle" font-size="11" fill="#64748b">')
     L.append(f'{unit} nominale</text>' )
@@ -3718,8 +3640,11 @@ def generate_html_report(slices, r682, r714, r515, r712,
 
     # Calcolo esito globale: considera solo i moduli NON esclusi
     _pass_checks = []
+    _insert_passed = getattr(r682, "insert_ranges_passed", None)
     if "ctp682" not in excluded:
         _pass_checks += [r682.linearity_passed, r682.thickness_passed]
+        if _insert_passed is not None:
+            _pass_checks.append(_insert_passed)
     if "ctp714" not in excluded: _pass_checks.append(r714.passed)
     if "ctp515" not in excluded: _pass_checks.append(r515.passed)
     if "ctp712" not in excluded: _pass_checks.append(r712.passed)
@@ -3731,16 +3656,25 @@ def generate_html_report(slices, r682, r714, r515, r712,
                       else round(_ctp712.NOISE_TOLERANCE * 255.0 / 2000.0, 2))
 
     hu_rows = ""
+    hu_profile_label = _ctp682.HU_PROFILE_LABELS.get(getattr(r682, "hu_profile", ""), "Riferimento registrato")
     for r in r682.inserts:
         nom  = r.nominal_hu if r.nominal_hu is not None else "—"
-        diff = round(r.delta_hu, 1) if r.delta_hu is not None else "—"
-        tol  = _ctp682._hu_tolerance(r.name)
+        if is_600:
+            diff = round(r.delta_hu, 1) if r.delta_hu is not None else "—"
+            limits = f"±{_ctp682._hu_tolerance(r.name):.0f}"
+            status = _badge(r.passed)
+        else:
+            limits = f"[{r.hu_min:g}, {r.hu_max:g}]" if r.hu_min is not None and r.hu_max is not None else "—"
+            diff = _ctp682.format_hu_range_delta(getattr(r, "delta_to_range_hu", None))
+            status = ('<span class="badge pass">Nel range</span>' if r.passed is True
+                      else '<span class="badge fail">Fuori range</span>' if r.passed is False
+                      else "—")
         hu_rows += (f"<tr><td>{r.name}</td>"
                     f"<td>{nom}</td>"
-                    f"<td>±{tol:.0f}</td>"
+                    f"<td>{limits}</td>"
                     f"<td>{r.mean_val} {unit682}</td>"
                     f"<td>{diff}</td>"
-                    f"<td>{_badge(r.passed)}</td></tr>")
+                    f"<td>{status}</td></tr>")
 
     # Offset centro phantom in mm
     _cy, _cx = r682.phantom_center_rc
@@ -4222,7 +4156,7 @@ tr:nth-child(even){{background:#f1f5f9}}
 <div class="card card-nobreak">
   <h2>Parametri di analisi</h2>
   <div class="meta">
-    Tolleranza HU: <b>±{HU_TOLERANCE} HU</b> &nbsp;|&nbsp;
+    {f'Tolleranza HU: <b>±{HU_TOLERANCE} HU</b>' if is_600 else 'HU: <b>intervallo per materiale</b>'} &nbsp;|&nbsp;
     Scaling: <b>±{SCALING_TOLERANCE} mm</b> &nbsp;|&nbsp;
     Spessore: <b>±{_ctp682._thickness_tolerance(_sens_sl.slice_thickness_mm)} mm</b> (adattiva) &nbsp;|&nbsp;
     CNR soglia: <b>{CNR_THRESHOLD}</b> &nbsp;|&nbsp;
@@ -4233,7 +4167,8 @@ tr:nth-child(even){{background:#f1f5f9}}
 {"" if "ctp682" in excluded else f'''
 <div class="card card-break">
   <h2>CTP682 &#8212; Sensitometria e Spessore di Strato
-    &nbsp; {_badge(r682.linearity_passed)}</h2>
+    &nbsp; {_badge(r682.linearity_passed and r682.thickness_passed and _insert_passed)
+             if _insert_passed is not None else _badge(r682.linearity_passed)}</h2>
   <div class="meta" style="margin-bottom:8px">
     Slice: <code>{_sens_sl.filename}</code>
     &nbsp; z={_sens_sl.slice_location:.1f} mm
@@ -4266,10 +4201,10 @@ tr:nth-child(even){{background:#f1f5f9}}
     {f'<div class="kv"><div class="lbl">Bead Ramp 1 ({r682.bead_n_peaks_r1} picchi)</div><div class="val">{r682.bead_thickness_r1} mm</div></div>' if r682.bead_thickness_r1 > 0 else ""}
     {f'<div class="kv"><div class="lbl">Bead Ramp 2 ({r682.bead_n_peaks_r2} picchi)</div><div class="val">{r682.bead_thickness_r2} mm</div></div>' if r682.bead_thickness_r2 > 0 else ""}
   </div>
-  <h3>Valori ROI materiali</h3>
+  <h3>Valori ROI materiali{f" · {hu_profile_label}" if not is_600 else ""}</h3>
   <table><thead>
-    <tr><th>Materiale</th><th>Nom. HU</th><th>Toll.</th>
-      <th>Misurato ({unit682})</th><th>&#916; HU</th><th>Esito</th></tr>
+    <tr><th>Materiale</th><th>Nom. HU</th><th>{"Toll." if is_600 else "Range HU"}</th>
+      <th>Misurato ({unit682})</th><th>{"&#916; HU" if is_600 else "&#916; dal range (HU)"}</th><th>Esito</th></tr>
   </thead><tbody>{hu_rows}</tbody></table>
   <div class="svg-schema">{_inserts_svg(r682)}</div>
   <div class="svg-linearita">{_sensitometry_svg(r682, unit682)}</div>
