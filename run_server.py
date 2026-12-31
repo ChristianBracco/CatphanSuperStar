@@ -1,85 +1,48 @@
 #!/usr/bin/env python3
-"""
-run_server.py
--------------
-Avvia il backend FastAPI e apre il frontend nel browser.
+"""Serve Catphan QC Analyzer e la sua API su http://localhost:8701."""
 
-Uso:
-    python run_server.py
-
-Il backend gira su http://localhost:8700
-Il frontend è servito come file statici su http://localhost:8701
-"""
-
-import os
-import sys
-import webbrowser
+import argparse
 import threading
+import webbrowser
 from pathlib import Path
 
-# Aggiungi root al path
-ROOT = Path(__file__).parent
-sys.path.insert(0, str(ROOT))
+import uvicorn
+from fastapi.staticfiles import StaticFiles
+
+from backend.api import app
 
 
-def start_backend():
-    """Avvia il backend FastAPI con uvicorn."""
-    import uvicorn
-    uvicorn.run(
-        "backend.api:app",
-        host="0.0.0.0",
-        port=8700,
-        reload=False,
-        log_level="info",
-    )
+ROOT = Path(__file__).resolve().parent
 
 
-def start_frontend_server():
-    """Serve i file statici del frontend su porta 8701."""
-    import http.server
-    import socketserver
-
-    frontend_dir = ROOT / "frontend"
-    os.chdir(frontend_dir)
-
-    handler = http.server.SimpleHTTPRequestHandler
-    with socketserver.TCPServer(("", 8701), handler) as httpd:
-        print(f"\n[FRONTEND] Serving at http://localhost:8701")
-        print(f"[FRONTEND] Apri il browser su http://localhost:8701\n")
-        httpd.serve_forever()
+class FrontendFiles(StaticFiles):
+    async def get_response(self, path, scope):
+        response = await super().get_response(path, scope)
+        response.headers["Cache-Control"] = "no-cache"
+        return response
 
 
 def main():
-    print("=" * 60)
-    print("  Catphan QC Analyzer — Server")
-    print("=" * 60)
-    print()
-    print("  Backend API:  http://localhost:8700")
-    print("  Frontend:     http://localhost:8701")
-    print()
-    print("  Premi Ctrl+C per terminare")
-    print("=" * 60)
-    print()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--port", type=int, default=8701)
+    args = parser.parse_args()
 
-    # Start backend in a thread
-    backend_thread = threading.Thread(target=start_backend, daemon=True)
-    backend_thread.start()
+    # Montare i file statici dopo le rotte API.
+    app.mount("/", FrontendFiles(directory=ROOT / "frontend", html=True))
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=args.port))
+    stopped = threading.Event()
 
-    # Open browser after a short delay
     def open_browser():
-        import time
-        time.sleep(2)
-        webbrowser.open("http://localhost:8701")
+        while not stopped.wait(0.1):
+            if server.started:
+                webbrowser.open(f"http://localhost:{args.port}")
+                return
 
-    browser_thread = threading.Thread(target=open_browser, daemon=True)
-    browser_thread.start()
-
-    # Start frontend server (blocking)
+    threading.Thread(target=open_browser, daemon=True).start()
     try:
-        start_frontend_server()
-    except KeyboardInterrupt:
-        print("\n[SERVER] Terminato.")
-        sys.exit(0)
+        server.run()
+    finally:
+        stopped.set()
 
 
 if __name__ == "__main__":

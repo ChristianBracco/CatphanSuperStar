@@ -69,9 +69,6 @@
     });
   });
 
-  // Check API health
-  await checkApiHealth();
-
   // If running in Electron, listen for config
   if (window.electronAPI && window.electronAPI.onAppConfig) {
     window.electronAPI.onAppConfig((data) => {
@@ -84,17 +81,17 @@
     });
   }
 
-  UI.setStatus("Pronto");
+  if (await checkApiHealth()) UI.setStatus("Pronto");
 })();
 
 async function checkApiHealth() {
   try {
-    await API.health();
-    UI.setApiStatus(true);
+    const { version } = await API.health();
+    UI.setApiStatus(true, version);
     return true;
   } catch (e) {
     UI.setApiStatus(false);
-    UI.setStatus("⚠ Backend API non raggiungibile. Avvia: uvicorn backend.api:app --port 8700");
+    UI.setStatus("⚠ API non raggiungibile. Avvia Catphan con launcher.bat e usa la scheda appena aperta.");
     return false;
   }
 }
@@ -102,8 +99,8 @@ async function checkApiHealth() {
 // Periodic health check
 setInterval(async () => {
   try {
-    await API.health();
-    UI.setApiStatus(true);
+    const { version } = await API.health();
+    UI.setApiStatus(true, version);
   } catch {
     UI.setApiStatus(false);
   }

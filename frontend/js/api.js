@@ -4,7 +4,7 @@
 "use strict";
 
 const API = {
-  baseUrl: "http://127.0.0.1:8700",
+  baseUrl: window.location.protocol === "file:" ? "http://127.0.0.1:8700" : window.location.origin,
 
   async fetch(path, opts = {}) {
     const url = `${this.baseUrl}${path}`;
@@ -38,6 +38,10 @@ const API = {
 
   browseFolder(path = "") {
     return this.get(`/browse-folder?path=${encodeURIComponent(path)}`);
+  },
+
+  pickFolder(purpose, initialPath) {
+    return this.post("/pick-folder", { purpose, initial_path: initialPath });
   },
 
   loadDicom(inputDir, phantomModel = null, seriesUid = null) {
@@ -97,8 +101,8 @@ const API = {
     return this.post("/assign-slices-manual", { assignments });
   },
 
-  analyzeModule(module, kwargs = null) {
-    return this.post("/analyze", { module, kwargs });
+  analyzeModule(module, kwargs = null, sliceKey = undefined) {
+    return this.post("/analyze", { module, kwargs, slice_key: sliceKey });
   },
 
   analyzeAll() {
@@ -138,13 +142,14 @@ previewRoi(module, wl = null, ww = null) {
   return this.get(url);
 },
 
-  generateReport(outputDir = null, excludedModules = [], maxVisibleLpCm = null, hospital = null, paramOverrides = null) {
+  generateReport(outputDir = null, excludedModules = [], maxVisibleLpCm = null, hospital = null, paramOverrides = null, exportPdf = false) {
     return this.post("/generate-report", {
       output_dir: outputDir,
       excluded_modules: excludedModules,
       max_visible_lp_cm: maxVisibleLpCm,
       hospital: hospital,
       param_overrides: paramOverrides || {},
+      export_pdf: exportPdf,
     });
   },
 

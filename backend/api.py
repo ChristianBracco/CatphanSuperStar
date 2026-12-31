@@ -23,14 +23,18 @@ import math
 import base64
 import traceback
 from pathlib import Path
+from threading import Lock
 from typing import Dict, List, Literal, Optional
+from uuid import uuid4
 
 import json as _json
 import numpy as np
 import logging
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
+from starlette.concurrency import run_in_threadpool
+from backend.pdf_export import export_report_pdf, printable_report_html
 from pydantic import BaseModel
 
 
@@ -90,7 +94,7 @@ from shared.assignment_logic import assign_by_offsets
 
 app = FastAPI(
     title="Catphan QC Analyzer API",
-    version="2.0.0",
+    version="2.0.3",
     description="Backend REST per analisi interattiva Catphan 600/700",
 )
 
@@ -207,6 +211,7 @@ class ManualAssignRequest(BaseModel):
 class AnalyzeRequest(BaseModel):
     module: str
     kwargs: Optional[dict] = None
+    slice_key: Optional[str] = None
 
 class MetaInfoRequest(BaseModel):
     data_controllo: str = ""
@@ -391,6 +396,15 @@ def _normalize_kwargs(module: str, kwargs: dict) -> dict:
         elif key == "center_override" and isinstance(val, list) and len(val) == 2:
             normalized[key] = tuple(val)
 
+        elif key == "fine_ramp_offsets" and module == "ctp682":
+            if not (isinstance(val, list) and len(val) == 2 and all(
+                isinstance(offset, list) and len(offset) == 2
+                and all(type(value) in (float, int) and abs(value) <= 8192 for value in offset)
+                for offset in val
+            )):
+                raise HTTPException(422, "Servono due spostamenti di rampa, in pixel (riga, colonna).")
+            normalized[key] = val
+
         elif key == "bead_ramps" and isinstance(val, dict):
             br = {}
             for k, v in val.items():
@@ -443,7 +457,39 @@ def _results_to_json(results_obj) -> dict:
 
 @app.get("/health")
 async def health():
-    return {"status": "ok", "version": "2.0.0"}
+    return {"status": "ok", "version": app.version}
+
+
+class PickFolderRequest(BaseModel):
+    purpose: Literal["input", "output"]
+    initial_path: str = ""
+
+
+_folder_dialog_lock = Lock()
+
+
+@app.post("/pick-folder")
+def pick_folder(req: PickFolderRequest, request: Request):
+    if os.name != "nt":
+        return {"supported": False, "path": None}
+    loopback_hosts = {"127.0.0.1", "::1", "localhost"}
+    if (request.url.hostname not in loopback_hosts or not request.client
+            or request.client.host not in loopback_hosts
+            or request.headers.get("origin") != f"{request.url.scheme}://{request.url.netloc}"):
+        raise HTTPException(403, "Il selettore di Windows è disponibile dalla pagina locale di Catphan.")
+
+    if not _folder_dialog_lock.acquire(blocking=False):
+        raise HTTPException(409, "Il selettore di Windows è già aperto.")
+    try:
+        from backend.windows_folder_picker import pick_folder as windows_pick_folder
+
+        title = "Seleziona cartella DICOM" if req.purpose == "input" else "Seleziona cartella output"
+        return {"supported": True, "path": windows_pick_folder(title, req.initial_path)}
+    except (OSError, ValueError):
+        logger.exception("Impossibile aprire il selettore di Windows")
+        raise HTTPException(503, "Impossibile aprire il selettore di Windows.")
+    finally:
+        _folder_dialog_lock.release()
 
 
 @app.get("/browse-folder")
@@ -817,6 +863,8 @@ async def analyze_module(req: AnalyzeRequest):
 
     kwargs = req.kwargs or {}
     sl = state.assigned_slices[module]
+    if req.slice_key is not None and req.slice_key != _analysis_slice_key(sl):
+        raise HTTPException(409, "La sezione DICOM attiva è cambiata. Ricarica la serie in questa scheda.")
 
     # Normalizza kwargs dal frontend (liste → tuple dove necessario)
     kwargs = _normalize_kwargs(module, kwargs)
@@ -851,6 +899,10 @@ async def analyze_module(req: AnalyzeRequest):
         raise HTTPException(500, f"Errore analisi {module}: {e}")
 
 
+def _analysis_slice_key(sl):
+    return f"{state.input_dir}|{sl.series_instance_uid}|{sl.filename}"
+
+
 def _run_module_analysis(module: str, sl, model: str, kwargs: dict):
     """Core analysis logic shared by /analyze and /analyze-all."""
     result = None
@@ -861,12 +913,12 @@ def _run_module_analysis(module: str, sl, model: str, kwargs: dict):
             r1 = kwargs.pop("ramp1_rect", None)
             r2 = kwargs.pop("ramp2_rect", None)
             sp1 = kwargs.pop("spacing_z_r1_mm", 1.0)
-            sp2 = kwargs.pop("spacing_z_r2_mm", 1.0)
+            sp2 = kwargs.pop("spacing_z_r2_mm", 0.25 if module == "ctp682" else 1.0)
             threshold = kwargs.pop("bead_threshold", 0.5)
             if r1 or r2:
                 kwargs["bead_ramps"] = {
-                    "rect1": r1 or r2,
-                    "rect2": r2 or r1,
+                    "rect1": r1 if module == "ctp682" else r1 or r2,
+                    "rect2": r2 if module == "ctp682" else r2 or r1,
                     "spacing_r1_mm": sp1,
                     "spacing_r2_mm": sp2,
                     "threshold": threshold,
@@ -1232,7 +1284,8 @@ async def get_roi_positions(module: str, hu_profile: Literal["autoqa", "manual"]
                 result["hu_profile"] = hu_profile
                 layout = locate_ctp682_rois(arr, (cr, cc), ps, sl.is_hu)
                 detected = layout["inserts"]
-                result["slice_key"] = f"{state.input_dir}|{sl.series_instance_uid}|{sl.filename}"
+                result["slice_key"] = _analysis_slice_key(sl)
+                result["fine_ramps"] = layout["fine_ramps"]
                 result["psf_suggestions"] = layout["pins"]
                 result["psf_half_px"] = max(8, int(PSF_ROI_HALF_MM / ps))
                 result["is_hu"] = sl.is_hu
@@ -1841,6 +1894,46 @@ class GenerateReportRequest(BaseModel):
     excluded_modules: Optional[List[str]] = None
     max_visible_lp_cm: Optional[float] = None  # From frontend resolution registration
     hospital: Optional[str] = None  # "mauriziano" or "sanluigi"
+    export_pdf: bool = False
+    existing_html_path: Optional[str] = None
+
+
+_latest_report_path: Optional[Path] = None
+_latest_report_pdf: Optional[tuple[str, Path]] = None
+
+
+@app.get("/report-pdf/{token}")
+def download_report_pdf(token: str):
+    exported = _latest_report_pdf
+    if exported is None or token != exported[0] or not exported[1].is_file():
+        raise HTTPException(404, "PDF non disponibile. Esporta di nuovo il report.")
+    path = exported[1]
+    return FileResponse(path, filename=path.name, media_type="application/pdf",
+                        headers={"Cache-Control": "no-store"})
+
+
+async def _report_response(html_path: Path, export_pdf: bool) -> dict:
+    global _latest_report_pdf
+    response = {
+        "success": True,
+        "html_path": str(html_path),
+        "output_dir": str(html_path.parent),
+    }
+    if export_pdf:
+        html = None
+        try:
+            html = html_path.read_text(encoding="utf-8")
+            pdf_path = await run_in_threadpool(export_report_pdf, html, html_path)
+            token = uuid4().hex
+            _latest_report_pdf = (token, pdf_path)
+            response["pdf_path"] = str(pdf_path)
+            response["pdf_download"] = f"/report-pdf/{token}"
+        except (OSError, RuntimeError) as error:
+            logger.warning("Esportazione PDF non riuscita: %s", error)
+            response["pdf_error"] = str(error)
+            if html and "<head>" in html:
+                response["print_html"] = printable_report_html(html)
+    return response
 
 
 @app.post("/generate-report")
@@ -1849,7 +1942,13 @@ async def generate_report(req: GenerateReportRequest):
     Genera il report HTML completo usando la funzione Python esistente.
     Ritorna il path del file HTML generato.
     """
-    # Se esiste il file JSON con lo stato principale, ripristina prima di generare
+    global _latest_report_path
+    if req.existing_html_path:
+        if (not req.export_pdf or _latest_report_path is None
+                or req.existing_html_path != str(_latest_report_path)):
+            raise HTTPException(400, "Il report della serie principale non è disponibile in questa sessione.")
+        return await _report_response(_latest_report_path, True)
+
     if not state.results:
         raise HTTPException(400, "Nessun risultato di analisi disponibile")
     if not state.assigned_slices:
@@ -1860,11 +1959,11 @@ async def generate_report(req: GenerateReportRequest):
         # Default: cartella output accanto all'input
         output_dir = str(Path(state.input_dir).parent / "catphan_report") if state.input_dir else "/tmp/catphan_report"
 
-    Path(output_dir).mkdir(parents=True, exist_ok=True)
     excluded = set(req.excluded_modules or [])
     logger.info("Generating report → %s (excluded: %s)", output_dir, excluded or "none")
 
     try:
+        Path(output_dir).mkdir(parents=True, exist_ok=True)
         import catphan700_custom as _main
 
         model = state.phantom_model
@@ -1950,11 +2049,8 @@ async def generate_report(req: GenerateReportRequest):
             **extra,
         )
 
-        return {
-            "success": True,
-            "html_path": html_path,
-            "output_dir": output_dir,
-        }
+        _latest_report_path = Path(html_path).resolve()
+        return await _report_response(_latest_report_path, req.export_pdf)
     except Exception as e:
         traceback.print_exc()
         raise HTTPException(500, f"Errore generazione report: {e}")
@@ -2085,6 +2181,11 @@ async def get_ramp_profile(module: str, body: dict):
 
     if not rect or len(rect) < 2:
         raise HTTPException(400, "rect deve avere almeno 2 punti [[r0,c0],[r1,c1]]")
+
+    if module == "ctp682":
+        from catphan700.modules.ctp682 import measure_bead_ramp
+
+        return NumpyJSONResponse(measure_bead_ramp(arr, rect, ps, spacing_z))
 
     (r0, c0), (r1, c1) = rect[0], rect[1]
     r_min, r_max = int(min(r0, r1)), int(max(r0, r1))

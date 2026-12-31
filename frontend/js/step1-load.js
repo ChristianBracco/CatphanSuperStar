@@ -74,16 +74,28 @@ const Step1 = {
 
   async pickFolder(targetInputId) {
     const input = document.getElementById(targetInputId);
-    const title = targetInputId === "input-dir"
-      ? "Seleziona cartella DICOM" : "Seleziona cartella output";
-
-    const folder = window.electronAPI?.pickFolder
-      ? await window.electronAPI.pickFolder({ title })
-      : await this._browseFolder(title, input.value.trim());
-
-    if (folder) {
-      input.value = folder;
-      input.dispatchEvent(new Event("input"));
+    const isInput = targetInputId === "input-dir";
+    const title = isInput ? "Seleziona cartella DICOM" : "Seleziona cartella output";
+    const buttons = [document.getElementById("btn-pick-input"), document.getElementById("btn-pick-output")];
+    if (buttons.some(button => button.disabled)) return;
+    buttons.forEach(button => { button.disabled = true; });
+    try {
+      const initialPath = input.value.trim();
+      let folder;
+      if (window.electronAPI?.pickFolder) {
+        folder = await window.electronAPI.pickFolder({ title, defaultPath: initialPath });
+      } else {
+        const result = await API.pickFolder(isInput ? "input" : "output", initialPath);
+        folder = result.supported ? result.path : await this._browseFolder(title, initialPath);
+      }
+      if (folder) {
+        input.value = folder;
+        input.dispatchEvent(new Event("input"));
+      }
+    } catch (error) {
+      UI.setStatus(`✗ ${error.message}`);
+    } finally {
+      buttons.forEach(button => { button.disabled = false; });
     }
   },
 

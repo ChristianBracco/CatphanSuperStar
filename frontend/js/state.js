@@ -54,6 +54,9 @@ const AppState = {
     this.thicknessBuffer = [];
     this.additionalSeriesLoaded = false;
     this.additionalSeriesMeta = null;
+    this._generatedReportPath = null;
+    this._mtMainResults = null;
+    this._mtSubSession = false;
   },
 };
 

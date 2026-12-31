@@ -708,6 +708,46 @@ textarea {
   padding-right: 8px;
 }
 
+.thickness-summary {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  margin-bottom: 8px;
+  font-size: 12px;
+}
+
+.thickness-summary-heading,
+.thickness-summary-values {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  align-items: baseline;
+  margin-bottom: 4px;
+}
+
+.thickness-summary-heading {
+  justify-content: space-between;
+}
+
+.thickness-summary-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.canvas-wrap canvas#mod-overlay.fine-ramp-edit {
+  cursor: grab;
+  touch-action: none;
+}
+
+.canvas-wrap canvas#mod-overlay.fine-ramp-edit:active {
+  cursor: grabbing;
+}
+
+.thickness-summary-heading h4 {
+  margin-bottom: 0;
+}
+
 /* ═══════════════════════════════════════════════════════════════════════════
    RESULTS CONTAINER
    ═══════════════════════════════════════════════════════════════════════════ */
@@ -1281,21 +1321,69 @@ body.theme-light .step-btn.active {
    PRINT STYLES
    ═══════════════════════════════════════════════════════════════════════════ */
 
+.report-export-status {
+  margin: 0 0 12px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.report-print-frame {
+  position: fixed;
+  top: 0;
+  left: -10000px;
+  width: 800px;
+  height: 1100px;
+  border: 0;
+}
+
 @media print {
+  @page { size: A4; margin: 12mm; }
+
   #toolbar, #status-bar, .canvas-controls, .controls-bar,
-  .module-legend, .tab-bar, .panel-actions, .btn {
+  .module-legend, .tab-bar, .panel-actions, .report-export-status, .btn,
+  .report-print-frame, .report-actions-card, .report-entry-excluded,
+  #step-5 .kv-excluded, #step-5 .row-excluded, #step-5 input[type="checkbox"] {
     display: none !important;
   }
 
-  body {
+  html, body {
+    display: block !important;
+    height: auto !important;
+    overflow: visible !important;
     background: white !important;
     color: black !important;
   }
 
+  #main-content:has(#step-5.active),
+  #step-5.active {
+    position: static;
+    overflow: visible;
+    height: auto;
+  }
+
+  #step-5.active {
+    padding: 0;
+    --bg-card: #fff;
+    --bg-surface: #f8fafc;
+    --bg-input: #fff;
+    --border: #cbd5e1;
+    --text-primary: #0f172a;
+    --text-secondary: #334155;
+    --text-muted: #475569;
+    color: var(--text-primary);
+  }
+
   .report-card {
-    break-inside: avoid;
     border: 1px solid #ccc !important;
     background: white !important;
+  }
+
+  .report-card-header {
+    break-after: avoid;
+  }
+
+  #step-5 tr, #step-5 .kv-item {
+    break-inside: avoid;
   }
 
   .report-container {

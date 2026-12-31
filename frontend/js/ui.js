@@ -33,11 +33,11 @@ const UI = {
   /**
    * Update API status badge
    */
-  setApiStatus(ok) {
+  setApiStatus(ok, version) {
     const badge = document.getElementById("api-status");
     if (!badge) return;
     if (ok) {
-      badge.textContent = "API ✓";
+      badge.textContent = version ? `API ${version} ✓` : "API ✓";
       badge.className = "badge badge-ok";
     } else {
       badge.textContent = "API ✗";

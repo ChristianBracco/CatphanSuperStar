@@ -18,13 +18,15 @@ const Step5 = {
     });
 
     document.getElementById("btn-export-pdf").addEventListener("click", () => {
-      this.generateHtmlReport();
+      this.generateHtmlReport({ exportPdf: true });
     });
   },
 
   setup() {
     this.excludedModules.clear();
     this.paramOverrides = {};
+    const exportStatus = document.getElementById("report-export-status");
+    if (exportStatus) exportStatus.hidden = true;
     this.renderReport();
   },
 
@@ -154,6 +156,7 @@ const Step5 = {
 
     // ── Action buttons card ──────────────────────────────────────────────
     const actionsCard = this._createCard("grid-column: 1 / -1;");
+    actionsCard.classList.add("report-actions-card");
     const reportExists = !!AppState._generatedReportPath;
     actionsCard.innerHTML = `
       <div style="display:flex;gap:12px;flex-wrap:wrap;justify-content:center;padding:8px;">
@@ -282,6 +285,7 @@ const Step5 = {
         if (chk.checked) this.excludedModules.delete(mod);
         else this.excludedModules.add(mod);
         card.style.opacity = chk.checked ? "1" : "0.4";
+        card.classList.toggle("report-entry-excluded", !chk.checked);
       });
     }
 
@@ -323,20 +327,40 @@ const Step5 = {
     if (r.meas_thickness_mm) {
       kvItems += this._kvItemEditable(mod, "thickness_meas", "Spessore misurato", UI.fmt(r.meas_thickness_mm, 2), { editable: true, rawValue: UI.fmt(r.meas_thickness_mm, 2), suffix: " mm" });
     }
+    const automatic = r.bead_ramp_data?.mode === "automatic";
+    const rampPrefix = automatic ? "F" : "R";
+    if (automatic || r.bead_ramp_data?.mode === "manual") {
+      const source = automatic
+        ? r.bead_ramp_data.adjusted ? "Rampe fini riposizionate" : "Rampe fini automatiche"
+        : "ROI manuali";
+      const singleRamp = (r.bead_thickness_r1 > 0) !== (r.bead_thickness_r2 > 0)
+        ? ` · solo ${rampPrefix}${r.bead_thickness_r1 > 0 ? 1 : 2}` : "";
+      kvItems += this._kvItemEditable(mod, "thickness_method", "Metodo spessore", `FWHM · ${source}${singleRamp}`, { editable: false });
+    }
+    if (r.bead_ramp_data?.automatic_comparison) {
+      const comparison = r.bead_ramp_data.automatic_comparison;
+      const width = value => value > 0 ? `${UI.fmt(value, 2)} mm` : "Non misurabile";
+      kvItems += this._kvItemEditable(mod, "thickness_comparison", "Confronto automatico FWHM",
+        `${width(comparison.mean_thickness)} · F1 ${width(comparison.ramp1_thickness)} · F2 ${width(comparison.ramp2_thickness)}`, { editable: false });
+    }
     if (r.thickness_nominal_mm || r.slice_thickness_mm) {
       const nom = r.thickness_nominal_mm || r.slice_thickness_mm || "—";
       kvItems += this._kvItemEditable(mod, "thickness_nom", "Spessore nominale", UI.fmt(nom, 1), { editable: false, suffix: " mm" });
-      kvItems += this._kvItemEditable(mod, "thickness_pass", "Spessore", UI.passIcon(r.thickness_passed), { editable: false });
+      kvItems += this._kvItemEditable(mod, "thickness_pass", "Spessore", UI.passIcon(mod === "ctp682" && !r.meas_thickness_mm ? null : r.thickness_passed), { editable: false });
     }
     const ps = r.pixel_spacing_mm || r.scaling_measured_mm;
     if (ps) {
       kvItems += this._kvItemEditable(mod, "pixel_spacing", "Pixel Spacing (DICOM)", UI.fmt(ps, 4), { editable: false, suffix: " mm" });
     }
     if (r.bead_thickness_r1 > 0) {
-      kvItems += this._kvItemEditable(mod, "bead_r1", `Bead Ramp 1 (${r.bead_n_peaks_r1 || "?"} picchi)`, UI.fmt(r.bead_thickness_r1, 2), { editable: true, rawValue: UI.fmt(r.bead_thickness_r1, 2), suffix: " mm" });
+      kvItems += this._kvItemEditable(mod, "bead_r1", `Rampa ${rampPrefix}1 (${r.bead_n_peaks_r1 || "?"} picchi)`, UI.fmt(r.bead_thickness_r1, 2), { editable: true, rawValue: UI.fmt(r.bead_thickness_r1, 2), suffix: " mm" });
+    } else if (r.bead_ramp_data?.ramp1_reason) {
+      kvItems += this._kvItemEditable(mod, "bead_r1", `Rampa ${rampPrefix}1`, r.bead_ramp_data.ramp1_reason, { editable: false });
     }
     if (r.bead_thickness_r2 > 0) {
-      kvItems += this._kvItemEditable(mod, "bead_r2", `Bead Ramp 2 (${r.bead_n_peaks_r2 || "?"} picchi)`, UI.fmt(r.bead_thickness_r2, 2), { editable: true, rawValue: UI.fmt(r.bead_thickness_r2, 2), suffix: " mm" });
+      kvItems += this._kvItemEditable(mod, "bead_r2", `Rampa ${rampPrefix}2 (${r.bead_n_peaks_r2 || "?"} picchi)`, UI.fmt(r.bead_thickness_r2, 2), { editable: true, rawValue: UI.fmt(r.bead_thickness_r2, 2), suffix: " mm" });
+    } else if (r.bead_ramp_data?.ramp2_reason) {
+      kvItems += this._kvItemEditable(mod, "bead_r2", `Rampa ${rampPrefix}2`, r.bead_ramp_data.ramp2_reason, { editable: false });
     }
     if (kvItems) {
       html += `<div class="report-kv-grid">${kvItems}</div>`;
@@ -503,78 +527,132 @@ const Step5 = {
   // ACTIONS
   // ═══════════════════════════════════════════════════════════════════════════
 
-  async generateHtmlReport() {
-    const statusEl = document.getElementById("report-actions-status");
-
-    // Se il report è già stato generato e siamo dopo una sub-sessione,
-    // avvisa che non si può rigenerare (lo stato è stato sovrascritto)
-    if (AppState._generatedReportPath && AppState._mtMainResults) {
-      if (statusEl) {
-        statusEl.innerHTML = `⚠ Report già generato: <code>${AppState._generatedReportPath}</code><br>
-          <span style="font-size:11px;">Gli spessori aggiuntivi vengono aggiunti automaticamente. Per rigenerare, ricarica la serie originale.</span>`;
-        statusEl.style.color = "var(--accent-yellow)";
-      }
+  _printPdf(html = null) {
+    if (!html) {
+      window.print();
       return;
     }
 
-    if (statusEl) statusEl.textContent = "Generazione report HTML…";
-    UI.setStatus("Generazione report HTML…");
-
-    // Sincronizza i valori interattivi dello spessore col backend prima di generare
-    const sensKey = AppState.phantomModel?.includes("600") ? "ctp404" : "ctp682";
-    const sensResults = AppState.results[sensKey]?.results;
-    if (sensResults && (sensResults.meas_thickness_mm || sensResults.bead_thickness_r1)) {
+    this._printFrame?.remove();
+    const frame = document.createElement("iframe");
+    frame.title = "Report QC da stampare";
+    frame.setAttribute("sandbox", "allow-same-origin allow-modals");
+    frame.className = "report-print-frame";
+    frame.addEventListener("load", () => {
+      const preview = frame.contentWindow;
       try {
-        await API.post("/update-thickness-values", {
-          module: sensKey,
-          meas_thickness_mm: sensResults.meas_thickness_mm || 0,
-          bead_thickness_r1: sensResults.bead_thickness_r1 || 0,
-          bead_thickness_r2: sensResults.bead_thickness_r2 || 0,
-        });
-      } catch(e) { console.warn("Could not sync thickness values:", e); }
-    }
-
-    // Get max_visible_lp_cm from resolution module results
-    const resMod = AppState.results["ctp714"] || AppState.results["ctp528"];
-    const maxLpCm = resMod?.results?.max_visible_lp_cm || null;
-    const hospital = AppState.hospital || "mauriziano";
-
-    // Collect parameter overrides (excluded params and edited values)
-    const paramOverrides = {};
-    for (const [key, val] of Object.entries(this.paramOverrides)) {
-      if (val.excluded || val.value !== undefined) {
-        paramOverrides[key] = val;
+        preview.addEventListener("afterprint", () => frame.remove(), { once: true });
+        preview.focus();
+        preview.print();
+      } catch {
+        frame.remove();
+        window.print();
       }
-    }
+    }, { once: true });
+    frame.srcdoc = html;
+    this._printFrame = frame;
+    document.body.appendChild(frame);
+  },
 
+  async generateHtmlReport({ exportPdf = false, openHtml = true } = {}) {
+    const buttons = ["btn-export-pdf", "btn-gen-html"]
+      .map(id => document.getElementById(id)).filter(Boolean);
+    if (buttons.some(button => button.disabled)) return false;
+
+    const statusEl = document.getElementById(exportPdf ? "report-export-status" : "report-actions-status");
+    const format = exportPdf ? "PDF" : "HTML";
+    const updateStatus = (message, color = "var(--text-muted)") => {
+      if (statusEl) {
+        statusEl.hidden = false;
+        statusEl.textContent = message;
+        statusEl.style.color = color;
+      }
+      UI.setStatus(message);
+    };
+    const offerPrint = (html = null) => {
+      if (!statusEl) return;
+      const print = document.createElement("button");
+      print.type = "button";
+      print.className = "btn btn-secondary btn-xs";
+      print.textContent = "Stampa / Salva come PDF";
+      print.addEventListener("click", () => this._printPdf(html));
+      statusEl.append(" ", print);
+    };
+    const printFallback = (error, html = null) => {
+      updateStatus(`Salvataggio diretto non riuscito: ${error}. Nella finestra di stampa scegli «Salva come PDF».`,
+        "var(--accent-yellow)");
+      offerPrint(html);
+      this._printPdf(html);
+    };
+
+    buttons.forEach(button => { button.disabled = true; });
+    updateStatus(`Generazione report ${format}…`);
+    if (exportPdf) offerPrint();
     try {
-      const resp = await API.generateReport(
-        AppState.outputDir || null,
-        Array.from(this.excludedModules),
-        maxLpCm,
-        hospital,
-        paramOverrides
-      );
-      if (statusEl) {
-        statusEl.innerHTML = `✓ Report generato: <code style="font-size:11px;">${resp.html_path}</code>`;
-        statusEl.style.color = "var(--accent-green)";
-      }
-      UI.setStatus(`✓ Report HTML salvato: ${resp.html_path}`);
+      let response;
+      if (AppState._mtMainResults) {
+        const path = AppState._generatedReportPath;
+        if (!path) throw new Error("Report della serie principale non disponibile.");
+        if (!exportPdf) {
+          updateStatus(`Report HTML già salvato: ${path}`, "var(--accent-green)");
+          return true;
+        }
+        if (AppState.thicknessBuffer.length && !await this._mtAppendToReport()) {
+          throw new Error("Impossibile aggiornare il report con gli spessori aggiuntivi.");
+        }
+        response = await API.post("/generate-report", { export_pdf: true, existing_html_path: path });
+      } else {
+        const sensKey = AppState.phantomModel?.includes("600") ? "ctp404" : "ctp682";
+        const sensResults = AppState.results[sensKey]?.results;
+        if (sensKey === "ctp404" && sensResults && (sensResults.meas_thickness_mm || sensResults.bead_thickness_r1)) {
+          try {
+            await API.post("/update-thickness-values", {
+              module: sensKey,
+              meas_thickness_mm: sensResults.meas_thickness_mm || 0,
+              bead_thickness_r1: sensResults.bead_thickness_r1 || 0,
+              bead_thickness_r2: sensResults.bead_thickness_r2 || 0,
+            });
+          } catch (error) {
+            console.warn("Could not sync thickness values:", error);
+          }
+        }
 
-      // Salva il path per aggiornamenti successivi (multi-spessore)
-      AppState._generatedReportPath = resp.html_path;
-      try { localStorage.setItem("catphan_report_path", resp.html_path); } catch(e) {}
+        const resMod = AppState.results.ctp714 || AppState.results.ctp528;
+        response = await API.generateReport(
+          AppState.outputDir || null,
+          Array.from(this.excludedModules),
+          resMod?.results?.max_visible_lp_cm || null,
+          AppState.hospital || "mauriziano",
+          this.paramOverrides,
+          exportPdf
+        );
+      }
 
-      // Open in new tab if possible
-      if (window.electronAPI && window.electronAPI.openFile) {
-        window.electronAPI.openFile(resp.html_path);
+      AppState._generatedReportPath = response.html_path;
+      const savedPath = exportPdf ? response.pdf_path : response.html_path;
+      if (exportPdf && !savedPath) {
+        printFallback(response.pdf_error || "il server non ha prodotto un PDF", response.print_html);
+        return false;
       }
-    } catch (err) {
-      if (statusEl) {
-        statusEl.textContent = `✗ Errore: ${err.message}`;
-        statusEl.style.color = "var(--accent-red)";
+      if (!savedPath) {
+        throw new Error(response.pdf_error || "Il server non ha restituito il file richiesto.");
       }
-      UI.setStatus(`✗ Errore report: ${err.message}`);
+      updateStatus(`Report ${format} salvato: ${savedPath}`, "var(--accent-green)");
+      if (exportPdf && statusEl && response.pdf_download) {
+        const download = document.createElement("a");
+        download.className = "btn btn-secondary btn-xs";
+        download.href = new URL(response.pdf_download, API.baseUrl).href;
+        download.textContent = "Scarica PDF";
+        statusEl.append(" ", download);
+      }
+      if (!exportPdf && openHtml) window.electronAPI?.openFile?.(savedPath);
+      return true;
+    } catch (error) {
+      if (exportPdf) printFallback(error.message);
+      else updateStatus(`Esportazione ${format} non riuscita: ${error.message}`, "var(--accent-red)");
+      return false;
+    } finally {
+      buttons.forEach(button => { button.disabled = false; });
     }
   },
 
@@ -606,7 +684,8 @@ const Step5 = {
   // MULTI-THICKNESS WORKFLOW
   // ═══════════════════════════════════════════════════════════════════════════
 
-  _mtShowWorkflow() {
+  async _mtShowWorkflow() {
+    if (!AppState._generatedReportPath && !await this.generateHtmlReport({ openHtml: false })) return;
     // Salva lo stato principale sul BACKEND prima di partire con la sub-sessione
     API.saveMainState().then(() => {
       // Salva anche sul frontend
@@ -646,7 +725,7 @@ const Step5 = {
    * Chiamato da Step 4 quando l'analisi CTP682 è completata in modalità sub-sessione.
    * Salva il risultato nel buffer e aggiorna il report HTML se già generato.
    */
-  _mtOnSubSessionComplete(results) {
+  async _mtOnSubSessionComplete(results) {
     const r = results?.results || results;
 
     const measured = r.meas_thickness_mm || 0;
@@ -677,15 +756,9 @@ const Step5 = {
       };
       AppState.thicknessBuffer.push(entry);
 
-      // Aggiorna il report HTML se già generato
-      if (!AppState._generatedReportPath) {
-        try { AppState._generatedReportPath = localStorage.getItem("catphan_report_path"); } catch(e) {}
+      if (AppState._generatedReportPath && await this._mtAppendToReport()) {
+        UI.setStatus(`✓ Spessore ${measured.toFixed(2)}mm salvato (${passed ? "PASS" : "FAIL"})`);
       }
-      if (AppState._generatedReportPath) {
-        this._mtAppendToReport();
-      }
-
-      UI.setStatus(`✓ Spessore ${meas.toFixed(2)}mm salvato (${passed ? "PASS" : "FAIL"})`);
     } else {
       UI.setStatus("⚠ Nessun risultato di spessore da salvare");
     }
@@ -709,10 +782,10 @@ const Step5 = {
    * Appende la sezione multi-spessore al report HTML già generato sul disco.
    */
   async _mtAppendToReport() {
-    const path = AppState._generatedReportPath || localStorage.getItem("catphan_report_path");
+    const path = AppState._generatedReportPath;
     if (!path) {
       console.warn("[MT] No report path available to append thickness");
-      return;
+      return false;
     }
     console.log("[MT] Appending thickness to report:", path, "buffer:", AppState.thicknessBuffer.length);
     try {
@@ -722,9 +795,11 @@ const Step5 = {
       });
       console.log("[MT] Append result:", resp);
       UI.setStatus(`✓ Tabella spessori aggiornata nel report HTML`);
+      return true;
     } catch (err) {
       console.warn("[MT] Failed to append thickness to report:", err);
       UI.setStatus(`⚠ Impossibile aggiornare il report: ${err.message}`);
+      return false;
     }
   },
 

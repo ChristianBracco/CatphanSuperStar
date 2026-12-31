@@ -2053,15 +2053,11 @@ class Ctp682RoiReviewWindow:
         elif len(r1_pts) == 2:
             bead_ramps = {
                 "rect1"        : list(r1_pts),
-                "rect2"        : list(r1_pts),
                 "spacing_r1_mm": 1.00,
-                "spacing_r2_mm": 1.00,
             }
         elif len(r2_pts) == 2:
             bead_ramps = {
-                "rect1"        : list(r2_pts),
                 "rect2"        : list(r2_pts),
-                "spacing_r1_mm": 0.25,
                 "spacing_r2_mm": 0.25,
             }
 
@@ -3655,6 +3651,40 @@ def generate_html_report(slices, r682, r714, r515, r712,
     _noise_tol_712 = (_ctp712.NOISE_TOLERANCE if r712.is_hu
                       else round(_ctp712.NOISE_TOLERANCE * 255.0 / 2000.0, 2))
 
+    bead_data = getattr(r682, "bead_ramp_data", {})
+    bead_mode = bead_data.get("mode")
+    ramp_prefix = "F" if bead_mode == "automatic" else "R"
+    bead_reason_rows = ""
+    for ramp in (1, 2):
+        reason = bead_data.get(f"ramp{ramp}_reason")
+        if bead_mode == "manual" and f"ramp{ramp}_method" not in bead_data:
+            reason = "ROI non definita"
+        if reason:
+            bead_reason_rows += (f'<div class="kv"><div class="lbl">Rampa {ramp_prefix}{ramp}</div>'
+                                 f'<div class="val">Non misurabile · {reason}</div></div>')
+
+    thickness_source = ""
+    if r682.meas_thickness_mm > 0 and bead_mode in ("manual", "automatic"):
+        if bead_mode == "manual":
+            thickness_source = " · ROI manuali"
+        else:
+            thickness_source = " · Rampe fini riposizionate" if bead_data.get("adjusted") else " · Rampe fini automatiche"
+        widths = (r682.bead_thickness_r1, r682.bead_thickness_r2)
+        if bool(widths[0]) != bool(widths[1]):
+            thickness_source += f" · solo {ramp_prefix}{1 if widths[0] else 2}"
+
+    thickness_comparison_row = ""
+    if comparison := bead_data.get("automatic_comparison"):
+        comparison_values = [
+            f"{comparison[key]:.2f} mm" if comparison[key] > 0 else "Non misurabile"
+            for key in ("mean_thickness", "ramp1_thickness", "ramp2_thickness")
+        ]
+        thickness_comparison_row = (
+            '<div class="kv"><div class="lbl">Confronto automatico FWHM</div>'
+            f'<div class="val">{comparison_values[0]}<br>'
+            f'F1 {comparison_values[1]} · F2 {comparison_values[2]}</div></div>'
+        )
+
     hu_rows = ""
     hu_profile_label = _ctp682.HU_PROFILE_LABELS.get(getattr(r682, "hu_profile", ""), "Riferimento registrato")
     for r in r682.inserts:
@@ -4193,13 +4223,15 @@ tr:nth-child(even){{background:#f1f5f9}}
     <div class="kv"><div class="lbl">Pixel Spacing nominale (DICOM)</div>
       <div class="val">{_sens_sl.pixel_spacing_mm:.4f} mm</div></div>
     <div class="kv"><div class="lbl">Spessore misurato</div>
-      <div class="val">{f"{r682.meas_thickness_mm} mm" if r682.meas_thickness_mm > 0 and r682.meas_thickness_mm < 20 else "—"}</div></div>
+      <div class="val">{f"{r682.meas_thickness_mm} mm{thickness_source}" if r682.meas_thickness_mm > 0 and r682.meas_thickness_mm < 20 else "Non misurabile"}</div></div>
     <div class="kv"><div class="lbl">Spessore nominale</div>
       <div class="val">{_sens_sl.slice_thickness_mm} mm</div></div>
     <div class="kv"><div class="lbl">Spessore</div>
       <div class="val">{_badge(r682.thickness_passed) if r682.meas_thickness_mm > 0 and r682.meas_thickness_mm < 20 else '<span class="badge na">N/A</span>'}</div></div>
-    {f'<div class="kv"><div class="lbl">Bead Ramp 1 ({r682.bead_n_peaks_r1} picchi)</div><div class="val">{r682.bead_thickness_r1} mm</div></div>' if r682.bead_thickness_r1 > 0 else ""}
-    {f'<div class="kv"><div class="lbl">Bead Ramp 2 ({r682.bead_n_peaks_r2} picchi)</div><div class="val">{r682.bead_thickness_r2} mm</div></div>' if r682.bead_thickness_r2 > 0 else ""}
+    {f'<div class="kv"><div class="lbl">Rampa {ramp_prefix}1 ({r682.bead_n_peaks_r1} picchi)</div><div class="val">{r682.bead_thickness_r1} mm</div></div>' if r682.bead_thickness_r1 > 0 else ""}
+    {f'<div class="kv"><div class="lbl">Rampa {ramp_prefix}2 ({r682.bead_n_peaks_r2} picchi)</div><div class="val">{r682.bead_thickness_r2} mm</div></div>' if r682.bead_thickness_r2 > 0 else ""}
+    {bead_reason_rows}
+    {thickness_comparison_row}
   </div>
   <h3>Valori ROI materiali{f" · {hu_profile_label}" if not is_600 else ""}</h3>
   <table><thead>

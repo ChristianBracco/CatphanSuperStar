@@ -145,6 +145,12 @@ const Step4 = {
         rampPoints: this._roiState.rampPoints ? [...this._roiState.rampPoints] : [],
         ramp1Points: this._roiState.ramp1Points ? [...this._roiState.ramp1Points] : [],
         ramp2Points: this._roiState.ramp2Points ? [...this._roiState.ramp2Points] : [],
+        fineRampOffsets: this._roiState.fineRampOffsets,
+        thicknessRamps: this._roiState.thicknessRamps,
+        rampSpacings: this.activeTab === "ctp682" ? [
+          document.getElementById("bead-spacing")?.value,
+          document.getElementById("bead-spacing-r2")?.value,
+        ] : null,
         rotationDeg: this._roiState.rotationDeg || 0,
         mirrorH: this._roiState.mirrorH || false,
         maxVisibleLpCm: this._roiState.maxVisibleLpCm || null,
@@ -176,6 +182,7 @@ const Step4 = {
       const resp = AppState.results[mod];
       const area = document.getElementById("mod-results-area");
       if (area && resp.results) area.innerHTML = this._renderResults(mod, resp.results);
+      if (mod === "ctp682") this._updateThicknessSummary(this._thickness682Summary(resp.results));
       // Re-render ramp profile charts
       setTimeout(() => this._renderRampProfileCharts(), 200);
       const btn = document.getElementById("btn-analyze-mod");
@@ -192,6 +199,7 @@ const Step4 = {
 
   _scheduleAutoAnalysis(mod, buildKwargs, delayMs = 650) {
     if (!mod || this.activeTab !== mod) return;
+    if (mod === "ctp682") this._ctp682AnalysisRequest = null;
     clearTimeout(this._autoAnalysisTimers[mod]);
     this._autoAnalysisTimers[mod] = setTimeout(() => {
       if (this.activeTab !== mod) return;
@@ -209,6 +217,18 @@ const Step4 = {
     if (st.rampPoints?.length >= 2) kwargs.ramp_rect = st.rampPoints;
     if (st.ramp1Points?.length >= 2) kwargs.ramp1_rect = st.ramp1Points;
     if (st.ramp2Points?.length >= 2) kwargs.ramp2_rect = st.ramp2Points;
+    if (st.module === "ctp682" && st.thicknessRamps === "fine") {
+      delete kwargs.ramp_rect;
+      delete kwargs.ramp1_rect;
+      delete kwargs.ramp2_rect;
+      if (st.fineRampOffsets.some(([dr, dc]) => dr || dc)) {
+        kwargs.fine_ramp_offsets = st.fineRampOffsets;
+      }
+    }
+    if (st.module === "ctp682" && (kwargs.ramp1_rect || kwargs.ramp2_rect)) {
+      kwargs.spacing_z_r1_mm = parseFloat(document.getElementById("bead-spacing")?.value || 1.0);
+      kwargs.spacing_z_r2_mm = parseFloat(document.getElementById("bead-spacing-r2")?.value || 0.25);
+    }
     if (st.rois?.length > 0 || st.module === "ctp682") {
       kwargs.roi_positions = st.rois.map(r => ({
         name: r.name,
@@ -338,8 +358,20 @@ const Step4 = {
     else if (type === "slicethickness") rightPanel = this._buildSliceThicknessPanel(mod);
 
     return `<div class="module-layout">${leftPanel}
-      <div class="module-results-panel">${rightPanel}
-        <div id="mod-results-area"></div>
+      <div class="module-results-panel">
+        ${mod === "ctp682" ? `<section class="thickness-summary result-section">
+          <div class="thickness-summary-heading">
+            <h4>Spessore di strato</h4>
+            <div class="thickness-summary-actions">
+              <button type="button" class="btn btn-xs btn-secondary" id="btn-move-fine-ramps" aria-pressed="false" disabled>Sposta rampe fini</button>
+              <button type="button" class="btn btn-xs btn-secondary" id="btn-auto-thickness">Ripristina automatico</button>
+            </div>
+          </div>
+          <div id="fine-ramp-hint" hidden>Trascina F1 o F2 sul DICOM per correggere la posizione.</div>
+          <div id="ctp682-thickness-summary" aria-live="polite">${this._thickness682Summary()}</div>
+        </section>` : ""}
+        ${rightPanel}
+        <div id="mod-results-area">${mod === "ctp404" ? this._renderNominalThickness(mod) : ""}</div>
       </div></div>`;
   },
 
@@ -357,8 +389,8 @@ const Step4 = {
         <div style="display:flex;gap:4px;margin-bottom:8px;flex-wrap:wrap;">
           <button class="btn btn-xs mode-btn active" data-mode="roi">ROI</button>
           ${is700 ? "" : `<button class="btn btn-xs mode-btn" data-mode="distance">Pixel Spacing</button>`}
-          ${is600 ? "" : `<button class="btn btn-xs mode-btn" data-mode="ramp1">Rampa 1 (1.0 mm)</button>
-          <button class="btn btn-xs mode-btn" data-mode="ramp2">Rampa 2 (0.25 mm)</button>
+          ${is600 ? "" : `<button class="btn btn-xs mode-btn" data-mode="ramp1">Rampa 1</button>
+          <button class="btn btn-xs mode-btn" data-mode="ramp2">Rampa 2</button>
           <button class="btn btn-xs mode-btn" data-mode="psf">PSF</button>`}
         </div>
         <div id="mode-instructions" class="text-muted" style="font-size:11px;margin-bottom:8px;">
@@ -397,9 +429,10 @@ const Step4 = {
         ${is600 ? "" : this._buildRampGuide()}
         <div id="bead-params-panel" style="margin-bottom:8px;padding:8px;background:var(--bg-surface);border-radius:var(--radius);font-size:11px;${is600 ? 'display:none;' : ''}">
           <div style="display:flex;gap:16px;flex-wrap:wrap;align-items:center;">
-            <label>R1 spacing: <input type="number" id="bead-spacing" value="1.0" min="0.1" max="5" step="0.1" style="width:50px;font-size:11px;text-align:center;" /> mm</label>
-            <label>R2 spacing: <input type="number" id="bead-spacing-r2" value="0.25" min="0.05" max="5" step="0.05" style="width:50px;font-size:11px;text-align:center;" /> mm</label>
-            <label>Soglia: <input type="range" id="bead-threshold" min="10" max="80" value="50" step="5" style="width:80px;" /><span id="bead-threshold-val" style="margin-left:4px;">50%</span></label>
+            <label>Passo Z R1: <input type="number" id="bead-spacing" value="1.0" min="0.05" max="5" step="0.05" style="width:50px;font-size:11px;text-align:center;" /> mm</label>
+            <label>Passo Z R2: <input type="number" id="bead-spacing-r2" value="0.25" min="0.05" max="5" step="0.05" style="width:50px;font-size:11px;text-align:center;" /> mm</label>
+            ${mod === "ctp682" ? '<span>Passi Z per le ROI manuali. FWHM al 50% del picco netto.</span>' :
+              '<label>Soglia: <input type="range" id="bead-threshold" min="10" max="80" value="50" step="5" style="width:80px;" /><span id="bead-threshold-val" style="margin-left:4px;">50%</span></label>'}
           </div>
         </div>
         <div id="roi-table" style="font-size:11px;max-height:180px;overflow-y:auto;margin-bottom:8px;"></div>
@@ -605,6 +638,10 @@ const Step4 = {
         rampPoints: [],
         ramp1Points: [],
         ramp2Points: [],
+        fineRamps: data.fine_ramps || [],
+        fineRampOffsets: (current?.fineRampOffsets || persisted?.fineRampOffsets || [[0, 0], [0, 0]])
+          .map(offset => [...offset]),
+        thicknessRamps: current?.thicknessRamps || persisted?.thicknessRamps || "fine",
         distancePoints: [],  // for pixel spacing measurement
       };
       // Restore persisted state if available
@@ -612,14 +649,11 @@ const Step4 = {
         if (mod !== "ctp682" && persisted.psfPins && persisted.psfPins.length > 0) {
           this._roiState.psfPins = [...persisted.psfPins];
         }
-        if (persisted.rampPoints && persisted.rampPoints.length > 0) {
-          this._roiState.rampPoints = [...persisted.rampPoints];
-        }
-        if (persisted.ramp1Points && persisted.ramp1Points.length > 0) {
-          this._roiState.ramp1Points = [...persisted.ramp1Points];
-        }
-        if (persisted.ramp2Points && persisted.ramp2Points.length > 0) {
-          this._roiState.ramp2Points = [...persisted.ramp2Points];
+        if (persisted.rampSpacings) {
+          ["bead-spacing", "bead-spacing-r2"].forEach((id, index) => {
+            const input = document.getElementById(id);
+            if (input && persisted.rampSpacings[index]) input.value = persisted.rampSpacings[index];
+          });
         }
         if (persisted.rotationDeg !== undefined && (mod !== "ctp682" || geometry)) {
           this._roiState.rotationDeg = persisted.rotationDeg;
@@ -628,6 +662,13 @@ const Step4 = {
           this._roiState.mirrorH = persisted.mirrorH;
         }
       }
+      const rampSource = current || persisted;
+      if (rampSource) {
+        for (const key of ["rampPoints", "ramp1Points", "ramp2Points"]) {
+          this._roiState[key] = (rampSource[key] || []).map(point => [...point]);
+        }
+      }
+      this._updateFineRampControls();
       const waterControl = document.getElementById("include-water-roi");
       const profileControl = document.getElementById("ctp682-hu-profile");
       if (profileControl) {
@@ -833,9 +874,15 @@ const Step4 = {
         if (label) { ctx.save(); ctx.font="bold 9px sans-serif"; ctx.textAlign="center"; ctx.strokeStyle="#000"; ctx.lineWidth=2; ctx.lineJoin="round"; ctx.strokeText(label,x+w/2,y-3); ctx.fillStyle=color; ctx.fillText(label,x+w/2,y-3); ctx.restore(); }
       }
     };
-    _drawRampRect(st.rampPoints, "#a3e635", "");
-    _drawRampRect(st.ramp1Points, "#fb923c", "R1");
-    _drawRampRect(st.ramp2Points, "#22d3ee", "R2");
+    const showManual = st.module !== "ctp682" || st.thicknessRamps === "manual"
+      || ["ramp", "ramp1", "ramp2"].includes(st.mode);
+    if (showManual) {
+      _drawRampRect(st.rampPoints, "#a3e635", "");
+      _drawRampRect(st.ramp1Points, "#fb923c", "R1");
+      _drawRampRect(st.ramp2Points, "#22d3ee", "R2");
+    } else {
+      this._drawFineRamps(ctx, st);
+    }
 
     // Draw distance measurement line
     if (st.distancePoints && st.distancePoints.length >= 1) {
@@ -904,6 +951,105 @@ const Step4 = {
     }
     html += `</table>`;
     el.innerHTML = html;
+  },
+
+  _drawFineRamps(ctx, st) {
+    ctx.save();
+    st.fineRamps.forEach((ramp, index) => {
+      const { center_rc: [row, col], axis_rc: [ar, ac],
+        half_length_px: length, half_width_px: width } = ramp;
+      const [dr, dc] = st.fineRampOffsets[index];
+      const corners = [[-length, -width], [length, -width], [length, width], [-length, width]];
+      ctx.beginPath();
+      corners.forEach(([along, across], corner) => {
+        const x = col + dc + along * ac + across * ar;
+        const y = row + dr + along * ar - across * ac;
+        if (corner === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      });
+      ctx.closePath();
+      ctx.strokeStyle = "#000";
+      ctx.lineWidth = 3;
+      ctx.stroke();
+      ctx.strokeStyle = index === 0 ? "#facc15" : "#38bdf8";
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+      ctx.font = "bold 11px sans-serif";
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = "#000";
+      const x = col + dc - length * ac + 5;
+      const y = row + dr - length * ar - 4;
+      ctx.strokeText(`F${index + 1}`, x, y);
+      ctx.fillStyle = index === 0 ? "#facc15" : "#38bdf8";
+      ctx.fillText(`F${index + 1}`, x, y);
+    });
+    ctx.restore();
+  },
+
+  _updateFineRampControls() {
+    const button = document.getElementById("btn-move-fine-ramps");
+    if (!button) return;
+    const st = this._roiState;
+    const active = st?.mode === "fineRamps";
+    button.disabled = !st?.fineRamps.length;
+    button.setAttribute("aria-pressed", String(active));
+    button.classList.toggle("btn-primary", active);
+    button.classList.toggle("btn-secondary", !active);
+    document.getElementById("fine-ramp-hint").hidden = !active;
+    document.getElementById("mod-overlay").classList.toggle("fine-ramp-edit", active);
+  },
+
+  _bindFineRampDrag(overlay) {
+    overlay.addEventListener("pointerdown", event => {
+      const st = this._roiState;
+      if (st?.mode !== "fineRamps" || event.button !== 0 || !event.isPrimary) return;
+      const [row, col] = this._eventToPixel(event);
+      const index = st.fineRamps.findIndex((ramp, i) => {
+        const [r, c] = ramp.center_rc;
+        const [ar, ac] = ramp.axis_rc;
+        const dr = row - r - st.fineRampOffsets[i][0];
+        const dc = col - c - st.fineRampOffsets[i][1];
+        return Math.abs(dr * ar + dc * ac) <= ramp.half_length_px + 4
+          && Math.abs(dc * ar - dr * ac) <= ramp.half_width_px + 4;
+      });
+      if (index < 0) return;
+      st.fineRampDrag = { index, pointerId: event.pointerId, row, col, start: st.fineRampOffsets[index] };
+      overlay.setPointerCapture(event.pointerId);
+      event.preventDefault();
+    });
+    overlay.addEventListener("pointermove", event => {
+      const st = this._roiState;
+      const drag = st?.fineRampDrag;
+      if (!drag || drag.pointerId !== event.pointerId) return;
+      const [row, col] = this._eventToPixel(event);
+      const ramp = st.fineRamps[drag.index];
+      const [ar, ac] = ramp.axis_rc.map(Math.abs);
+      const length = ramp.half_length_px;
+      const width = ramp.half_width_px;
+      const extents = [ar * length + ac * width, ac * length + ar * width];
+      st.fineRampOffsets[drag.index] = [row - drag.row, col - drag.col].map((delta, axis) => {
+        const center = ramp.center_rc[axis];
+        const limit = extents[axis];
+        const lower = Math.ceil(limit - center);
+        const upper = Math.floor(st.imageShape[axis] - 1 - limit - center);
+        return Math.max(lower, Math.min(upper, drag.start[axis] + delta));
+      });
+      this._drawOverlay();
+    });
+    const finish = event => {
+      const st = this._roiState;
+      const drag = st?.fineRampDrag;
+      if (!drag || drag.pointerId !== event.pointerId) return;
+      st.fineRampDrag = null;
+      if (event.type !== "pointerup") {
+        st.fineRampOffsets[drag.index] = drag.start;
+        this._drawOverlay();
+      } else if (st.fineRampOffsets[drag.index].some((value, i) => value !== drag.start[i])) {
+        this._runAnalysis(st.module, this._buildSensitometryKwargs());
+      }
+    };
+    overlay.addEventListener("pointerup", finish);
+    overlay.addEventListener("lostpointercapture", finish);
   },
 
   _roiAtPoint(col, row) {
@@ -1245,7 +1391,7 @@ const Step4 = {
 
   _onOverlayMouseDown(e) {
     const st = this._roiState;
-    if (!st) return;
+    if (!st || st.mode === "fineRamps") return;
 
     const [row, col] = this._eventToPixel(e);
 
@@ -1326,9 +1472,10 @@ const Step4 = {
       // Otherwise define new rect
       if (targetArr.length >= 2) targetArr.length = 0;
       targetArr.push([row, col]);
+      if (st.module === "ctp682" && targetArr.length >= 2) st.thicknessRamps = "manual";
       this._drawOverlay();
       const rampStatus = document.getElementById("ramp-status");
-      const label = st.mode === "ramp2" ? "Rampa 2 (0.25 mm)" : (st.mode === "ramp1" ? "Rampa 1 (1.0 mm)" : "Rampa");
+      const label = st.mode === "ramp2" ? "Rampa 2" : (st.mode === "ramp1" ? "Rampa 1" : "Rampa");
       if (rampStatus) {
         rampStatus.textContent = targetArr.length >= 2
           ? `✓ ${label} definita` : `${label}: ${targetArr.length}/2 punti. Click il secondo.`;
@@ -1457,6 +1604,7 @@ const Step4 = {
 
     // Handle ramp rect drag end
     if (st._rampDragging) {
+      if (st.module === "ctp682") st.thicknessRamps = "manual";
       st._rampDragging = null;
       st._rampDragStart = null;
       st._rampDragOrigPts = null;
@@ -1548,6 +1696,46 @@ const Step4 = {
   // ── Module-specific bindings ────────────────────────────────────────────
 
   _bindSensitometry(mod, idx) {
+    if (mod === "ctp682") this._bindFineRampDrag(document.getElementById("mod-overlay"));
+    document.getElementById("btn-move-fine-ramps")?.addEventListener("click", () => {
+      const st = this._roiState;
+      if (!st?.fineRamps.length) return;
+      if (st.mode === "fineRamps") {
+        document.querySelector('.mode-btn[data-mode="roi"]').click();
+        return;
+      }
+      const wasManual = st.thicknessRamps === "manual";
+      st.mode = "fineRamps";
+      st.thicknessRamps = "fine";
+      document.querySelectorAll(".mode-btn").forEach(button => button.classList.remove("active"));
+      for (const id of ["psf-type-panel", "ramp-status", "distance-panel", "mode-instructions"]) {
+        document.getElementById(id)?.classList.add("hidden");
+      }
+      this._updateFineRampControls();
+      this._drawOverlay();
+      if (wasManual) this._runAnalysis(mod, this._buildSensitometryKwargs());
+    });
+    document.getElementById("btn-auto-thickness")?.addEventListener("click", () => {
+      const st = this._roiState;
+      if (st?.module !== "ctp682") return;
+      st.fineRampOffsets = [[0, 0], [0, 0]];
+      st.thicknessRamps = "fine";
+      if (st.mode !== "fineRamps") document.querySelector('.mode-btn[data-mode="roi"]').click();
+      this._drawOverlay();
+      this._runAnalysis(mod, this._buildSensitometryKwargs());
+    });
+    if (mod === "ctp682") {
+      for (const id of ["bead-spacing", "bead-spacing-r2"]) {
+        document.getElementById(id)?.addEventListener("change", (event) => {
+          const st = this._roiState;
+          if (event.target.reportValidity() && event.target.valueAsNumber > 0
+              && st?.thicknessRamps === "manual") {
+            this._scheduleAutoAnalysis(mod, () => this._buildSensitometryKwargs());
+          }
+        });
+      }
+    }
+
     const profileControl = document.getElementById("ctp682-hu-profile");
     profileControl?.addEventListener("change", async () => {
       const st = this._roiState;
@@ -1574,6 +1762,7 @@ const Step4 = {
         btn.classList.add("active");
         if (this._roiState) this._roiState.mode = btn.dataset.mode;
         const instr = document.getElementById("mode-instructions");
+        instr.classList.remove("hidden");
         const psfPanel = document.getElementById("psf-type-panel");
         const rampStatus = document.getElementById("ramp-status");
         const distPanel = document.getElementById("distance-panel");
@@ -1584,7 +1773,7 @@ const Step4 = {
           rampStatus?.classList.add("hidden");
           distPanel?.classList.add("hidden");
         } else if (mode === "ramp" || mode === "ramp1" || mode === "ramp2") {
-          const label = mode === "ramp2" ? "Rampa 2 (0.25 mm)" : (mode === "ramp1" ? "Rampa 1 (1.0 mm)" : "Rampa");
+          const label = mode === "ramp2" ? "Rampa 2" : (mode === "ramp1" ? "Rampa 1" : "Rampa");
           instr.textContent = `${label}: Click 2 punti per definire il rettangolo.`;
           psfPanel?.classList.add("hidden");
           rampStatus?.classList.remove("hidden");
@@ -1602,6 +1791,8 @@ const Step4 = {
           rampStatus?.classList.add("hidden");
           distPanel?.classList.remove("hidden");
         }
+        this._updateFineRampControls();
+        this._drawOverlay();
       });
     });
 
@@ -1698,6 +1889,10 @@ const Step4 = {
 
     // Geometry / PSF calculation only. HU sensitometry remains tied to the live ROI table.
     document.getElementById("btn-analyze-mod")?.addEventListener("click", () => {
+      if (mod === "ctp682") {
+        this._runAnalysis(mod, this._buildSensitometryKwargs());
+        return;
+      }
       const kwargs = {};
       if (this._roiState) {
         if (mod === "ctp682") kwargs.hu_profile = this._roiState.huProfile;
@@ -1736,11 +1931,13 @@ const Step4 = {
 
     // Reset button — undo analysis and restore interactive ROIs
     document.getElementById("btn-reset-mod")?.addEventListener("click", () => {
+      clearTimeout(this._autoAnalysisTimers[mod]);
       delete AppState.results[mod];
       delete this._persistedState[mod];
       if (mod === "ctp682") this._roiState = null;
       this._setTabStatus(mod, null);
-      document.getElementById("mod-results-area").innerHTML = "";
+      document.getElementById("mod-results-area").innerHTML = mod === "ctp682" ? "" : this._renderNominalThickness(mod);
+      if (mod === "ctp682") this._updateThicknessSummary(this._thickness682Summary());
       const btn = document.getElementById("btn-analyze-mod");
       if (btn) { btn.disabled = false; btn.textContent = "Calcola geometria / PSF"; btn.className = "btn btn-primary"; }
       document.getElementById("btn-reset-mod").style.display = "none";
@@ -2462,7 +2659,8 @@ const Step4 = {
 
   async _fetchAndRenderRampProfiles(st) {
     if (!st) st = this._roiState;
-    if (!st) return;
+    // CTP682 usa il risultato completo di /analyze anche per i grafici.
+    if (!st || st.module === "ctp682") return;
     const mod = st.module;
     const threshold = parseInt(document.getElementById("bead-threshold")?.value || 50) / 100.0;
     const spacingR1 = parseFloat(document.getElementById("bead-spacing")?.value || 1.0);
@@ -2481,6 +2679,7 @@ const Step4 = {
       const results = await Promise.all(ramps.map(r =>
         API.getRampProfile(mod, r.rect, r.spacing, threshold)
       ));
+      if (this._roiState !== st || this.activeTab !== mod) return;
 
       // Update existing chart elements or create new ones in the results area
       for (let i = 0; i < ramps.length; i++) {
@@ -2497,6 +2696,11 @@ const Step4 = {
           chartEl.dataset.halfmax = data.half_max || 0;
           chartEl.dataset.label = `Rampa ${ramp.idx}`;
           chartEl.dataset.spacing = ramp.spacing;
+          if (data.method === "fwhm") {
+            chartEl.dataset.measurement = JSON.stringify({
+              width: data.thickness_mm, reason: data.reason, crossings: data.crossings,
+            });
+          }
         } else {
           // No existing chart element — create a temporary one in results area
           const area = document.getElementById("mod-results-area");
@@ -2514,6 +2718,11 @@ const Step4 = {
             data-bg='${data.bg || 0}' data-halfmax='${data.half_max || 0}'
             data-label="Rampa ${ramp.idx}" data-spacing="${ramp.spacing}"
             style="height:130px;background:var(--bg-surface);border-radius:var(--radius-sm);padding:4px;"></div>`;
+          if (data.method === "fwhm") {
+            container.firstElementChild.dataset.measurement = JSON.stringify({
+              width: data.thickness_mm, reason: data.reason, crossings: data.crossings,
+            });
+          }
         }
       }
 
@@ -2556,12 +2765,7 @@ const Step4 = {
       const valid = [r1, r2].filter(v => v > 0);
       const mean = valid.length > 0 ? valid.reduce((a, b) => a + b, 0) / valid.length : 0;
       if (mean > 0) {
-        const nom = AppState.dicomMeta?.slice_thickness_mm || 0;
-        const tol = nom <= 5 ? 1.0 : nom <= 10 ? 1.5 : 2.0;
-        const passed = nom > 0 ? (Math.abs(mean - nom) <= tol) : true;
-        totalEl.textContent = `${mean.toFixed(2)} mm ${passed ? '✓' : '✗'}`;
-        totalEl.closest('.summary-row')?.classList.toggle('pass', passed);
-        totalEl.closest('.summary-row')?.classList.toggle('fail', !passed);
+        this._showLiveThickness(totalEl, this.activeTab, mean);
 
         // Persist to AppState
         const activeMod = this.activeTab;
@@ -2663,12 +2867,27 @@ const Step4 = {
   },
 
   async _runAnalysis(mod, kwargs = null, options = {}) {
+    const is682 = mod === "ctp682";
+    const roiState = this._roiState;
+    const request = is682 ? Symbol() : null;
+    if (is682) {
+      clearTimeout(this._autoAnalysisTimers[mod]);
+      this._ctp682AnalysisRequest = request;
+      this._updateThicknessSummary(this._thickness682Summary(null, "Calcolo in corso…"));
+    }
+    const isCurrent = () => !is682 || (this._ctp682AnalysisRequest === request
+      && this.activeTab === mod && this._roiState === roiState);
     const btn = document.getElementById("btn-analyze-mod");
     if (btn) { btn.disabled = true; btn.textContent = options.auto ? "Aggiorno..." : "⏳ Analisi…"; }
     UI.setStatus(options.auto ? `Aggiornamento ${mod.toUpperCase()}...` : `Analisi ${mod.toUpperCase()}…`);
 
     try {
-      const resp = await API.analyzeModule(mod, kwargs);
+      if (is682 && !roiState?.sliceKey) throw new Error("Sezione DICOM non verificata. Ricarica la serie.");
+      const resp = await API.analyzeModule(mod, kwargs, is682 ? roiState.sliceKey : undefined);
+      if (!isCurrent()) return;
+      if (is682 && !resp.results?.bead_ramp_data?.mode) {
+        throw new Error("Versione API incompatibile. Apri Catphan con launcher.bat e ricarica la serie.");
+      }
       const type = this._getModuleType(mod);
       if (type === "sensitometry" && mod !== "ctp682") this._mergeLiveSensitometryResult(resp);
       AppState.results[mod] = resp;
@@ -2701,6 +2920,7 @@ const Step4 = {
 
       const area = document.getElementById("mod-results-area");
       if (area) area.innerHTML = this._renderResults(mod, resp.results);
+      if (is682) this._updateThicknessSummary(this._thickness682Summary(resp.results));
 
       // Render bead ramp profile charts after DOM insertion
       setTimeout(() => this._renderRampProfileCharts(), 200);
@@ -2721,6 +2941,10 @@ const Step4 = {
         mtBtn.style.cssText = "margin-top:12px;display:block;width:100%;";
         mtBtn.textContent = "✓ Salva spessore e torna al Report";
         mtBtn.addEventListener("click", () => {
+          if (mod === "ctp682") {
+            Step5._mtOnSubSessionComplete(AppState.results[mod] || resp);
+            return;
+          }
           // Leggi i valori interattivi (quelli regolati con la soglia) dal DOM
           const liveRamps = document.getElementById("live-thickness-ramps");
           const liveTotal = document.getElementById("live-thickness-total");
@@ -2748,6 +2972,8 @@ const Step4 = {
         area?.appendChild(mtBtn);
       }
     } catch (err) {
+      if (!isCurrent()) return;
+      if (is682) this._updateThicknessSummary(this._thickness682Summary(null, "Calcolo non completato"));
       if (btn) { btn.disabled = false; btn.textContent = "⚡ Riprova"; }
       document.getElementById("mod-results-area").innerHTML =
         `<div class="result-section"><p style="color:var(--accent-red)">Errore: ${err.message}</p></div>`;
@@ -2785,7 +3011,7 @@ const Step4 = {
 
   _renderResults(mod, r) {
     const type = this._getModuleType(mod);
-    if (type === "sensitometry") return this._renderSensitometry(r);
+    if (type === "sensitometry") return this._renderSensitometry(r, mod);
     if (type === "uniformity") return this._renderUniformity(r);
     if (type === "lowcontrast") return this._renderLowContrast(r);
     if (mod === "ctp591") return this._renderCtp591(r);
@@ -2793,7 +3019,63 @@ const Step4 = {
       ${JSON.stringify(r, null, 2)}</pre>`;
   },
 
-  _renderSensitometry(r) {
+  _nominalSliceThickness(mod) {
+    const value = AppState.slices[AppState.assignments[mod]]?.thickness;
+    return Number.isFinite(value) && value > 0 ? value : null;
+  },
+
+  _renderNominalThickness(mod) {
+    const nominal = this._nominalSliceThickness(mod);
+    return `<div class="summary-row info">
+      <span class="summary-label">Spessore nominale (DICOM)</span>
+      <span class="summary-value">${nominal === null ? "Non disponibile" : `${UI.fmt(nominal, 2)} mm`}</span>
+    </div>`;
+  },
+
+  _showLiveThickness(element, mod, measured) {
+    const nominal = this._nominalSliceThickness(mod);
+    const tolerance = nominal <= 5 ? 1.0 : nominal <= 10 ? 1.5 : 2.0;
+    const passed = nominal === null ? null : Math.abs(measured - nominal) <= tolerance;
+    const mark = passed === null ? "" : passed ? " ✓" : " ✗";
+    element.textContent = `${UI.fmt(measured, 2)} mm${mark}`;
+    const row = element.closest(".summary-row");
+    row?.classList.toggle("pass", passed === true);
+    row?.classList.toggle("fail", passed === false);
+    row?.classList.toggle("info", passed === null);
+  },
+
+  _updateThicknessSummary(html) {
+    const summary = document.getElementById("ctp682-thickness-summary");
+    if (summary) summary.innerHTML = html;
+  },
+
+  _thickness682Summary(result, pending = "Da calcolare") {
+    const data = result?.bead_ramp_data || {};
+    const nominal = result?.thickness_nominal_mm ?? this._nominalSliceThickness("ctp682");
+    const width = value => value > 0 ? `${UI.fmt(value, 2)} mm` : "Non misurabile";
+    const ramps = [result?.bead_thickness_r1, result?.bead_thickness_r2];
+    const valid = ramps.filter(value => value > 0).length;
+    const automatic = data.mode === "automatic";
+    const rampPrefix = automatic ? "F" : "R";
+    const mode = data.mode === "manual" ? "ROI manuali"
+      : data.adjusted ? "Rampe fini riposizionate" : "Rampe fini automatiche";
+    const source = result?.thickness_method === "FWHM filo" ? "FWHM filo"
+      : valid === 1 ? `${mode} · solo ${rampPrefix}${ramps[0] > 0 ? 1 : 2}` : mode;
+    const detail = data.mode === "manual" || data.mode === "automatic"
+      ? ramps.map((value, i) => `<span><b>${rampPrefix}${i + 1}</b> ${width(value)}${value > 0
+        ? "" : ` · ${data[`ramp${i + 1}_reason`] || (data.mode === "manual" ? "ROI non definita" : "Profilo non disponibile")}`}</span>`).join("")
+      : "";
+    const comparison = data.automatic_comparison;
+    return `<div class="thickness-summary-values">
+      <span>Nominale DICOM <b>${nominal > 0 ? width(nominal) : "Non disponibile"}</b></span>
+      <span>Misurato <b>${result ? width(result.meas_thickness_mm) : pending}</b>${result ? ` · ${source}` : ""}</span>
+      </div>
+      ${detail ? `<div class="thickness-summary-values">${detail}</div>` : ""}
+      ${comparison ? `<div>Confronto automatico <b>${width(comparison.mean_thickness)}</b>
+        · F1 ${width(comparison.ramp1_thickness)} · F2 ${width(comparison.ramp2_thickness)}</div>` : ""}`;
+  },
+
+  _renderSensitometry(r, mod = this.activeTab) {
     let html = "";
     const is682 = r.insert_ranges_passed !== undefined;
     if (r.inserts && r.inserts.length > 0) {
@@ -2820,14 +3102,20 @@ const Step4 = {
       html += `<div class="summary-row info"><span class="summary-label">Linearità R²</span>
         <span class="summary-value">${UI.fmt(r.linearity_r2,5)}</span></div>`;
 
-    // ── Spessore: misurato sopra, nominale sotto ──
-    if (r.meas_thickness_mm)
-      html += `<div class="summary-row ${r.thickness_passed?'pass':'fail'}">
-        <span class="summary-label">Spessore misurato</span>
-        <span class="summary-value" id="live-thickness-total">${UI.fmt(r.meas_thickness_mm,2)} mm ${r.thickness_passed ? '✓' : '✗'}</span></div>`;
-    if (r.bead_thickness_r1 || r.bead_thickness_r2)
+    if (!is682) html += this._renderNominalThickness(mod);
+    if (!is682 && r.meas_thickness_mm) {
+      const nominal = this._nominalSliceThickness(mod);
+      const measured = r.meas_thickness_mm > 0;
+      const status = !measured || nominal === null ? "info" : r.thickness_passed ? "pass" : "fail";
+      const mark = !measured || nominal === null ? "" : r.thickness_passed ? " ✓" : " ✗";
+      const value = measured ? `${UI.fmt(r.meas_thickness_mm, 2)} mm${mark}` : "Non misurabile";
+      html += `<div class="summary-row ${status}">
+        <span class="summary-label">Spessore misurato${measured && r.thickness_method ? ` (${r.thickness_method})` : ""}</span>
+        <span class="summary-value" id="live-thickness-total">${value}</span></div>`;
+    }
+    if (!is682 && (r.bead_thickness_r1 || r.bead_thickness_r2))
       html += `<div class="summary-row info" style="font-size:10px;opacity:0.7;">
-        <span class="summary-label">  Bead Ramp 1 / Ramp 2</span>
+        <span class="summary-label">Bead Ramp 1 / Ramp 2</span>
         <span class="summary-value" id="live-thickness-ramps">${UI.fmt(r.bead_thickness_r1,2)} / ${UI.fmt(r.bead_thickness_r2,2)} mm</span></div>`;
 
     // ── Grafici profilo rampe bead ──
@@ -2842,26 +3130,28 @@ const Step4 = {
         const peaks = bd[`ramp${ri}_peaks`];  // ALL peaks (not just above threshold)
         const bg = bd[`ramp${ri}_bg`] || 0;
         const halfMax = bd[`ramp${ri}_half_max`] || 0;
-        const sp = spacings[ri-1] || 1.0;
+        const sp = bd[`ramp${ri}_spacing`] || spacings[ri-1] || 1.0;
         if (profile && profile.length > 5) {
           html += `<div class="ramp-profile-chart" id="ramp-profile-${ri}"
             data-profile='${JSON.stringify(profile)}'
             data-peaks='${JSON.stringify(peaks || [])}'
             data-bg='${bg}' data-halfmax='${halfMax}'
-            data-label="Rampa ${ri}" data-spacing="${sp}"
+            data-label="${bd.mode === "automatic" ? `Rampa fine F${ri}` : `Rampa R${ri}`}" data-spacing="${sp}"
+            ${is682 ? `data-measurement='${JSON.stringify({
+              width: bd[`ramp${ri}_thickness`], reason: bd[`ramp${ri}_reason`],
+              crossings: bd[`ramp${ri}_crossings`],
+            })}'` : ""}
             style="height:130px;margin:6px 0;background:var(--bg-surface);border-radius:var(--radius-sm);padding:4px;"></div>`;
         }
       }
     }
 
     // ── Riferimenti sotto ──
-    html += `<div style="margin-top:8px;padding:8px;background:var(--bg-surface);border-radius:var(--radius);font-size:11px;color:var(--text-muted);">
-      <div style="font-weight:600;margin-bottom:4px;color:var(--text-secondary);">Valori di riferimento</div>`;
-    if (r.pixel_spacing_mm)
-      html += `<div style="display:flex;justify-content:space-between;"><span>Pixel Spacing (DICOM)</span><span>${UI.fmt(r.pixel_spacing_mm,4)} mm</span></div>`;
-    const nomThick = AppState.dicomMeta?.slice_thickness_mm || 5.0;
-    html += `<div style="display:flex;justify-content:space-between;"><span>Spessore nominale</span><span>${UI.fmt(nomThick,2)} mm</span></div>`;
-    html += `</div>`;
+    if (r.pixel_spacing_mm) {
+      html += `<div style="margin-top:8px;padding:8px;background:var(--bg-surface);border-radius:var(--radius);font-size:11px;color:var(--text-muted);">
+        <div style="display:flex;justify-content:space-between;"><span>Pixel Spacing (DICOM)</span><span>${UI.fmt(r.pixel_spacing_mm,4)} mm</span></div>
+      </div>`;
+    }
 
     if (r.effective_kev)
       html += `<div class="summary-row info"><span class="summary-label">Energia efficace</span>
@@ -3124,6 +3414,7 @@ const Step4 = {
         const halfMax = parseFloat(el.dataset.halfmax || "0");
         const label = el.dataset.label || "";
         const spacing = parseFloat(el.dataset.spacing || "1.0");
+        const measurement = el.dataset.measurement ? JSON.parse(el.dataset.measurement) : null;
 
         if (profile.length < 5) return;
 
@@ -3136,7 +3427,7 @@ const Step4 = {
         canvas.height = elHeight;
         canvas.style.width = "100%";
         canvas.style.height = "100%";
-        canvas.style.cursor = "ns-resize";
+        if (!measurement) canvas.style.cursor = "ns-resize";
         el.innerHTML = "";
         el.appendChild(canvas);
 
@@ -3177,7 +3468,7 @@ const Step4 = {
           ctx.setLineDash([]);
 
           // Threshold line (draggable)
-          const threshAbs = bg + peakMax * thresholdPct;
+          const threshAbs = measurement ? halfMax : bg + peakMax * thresholdPct;
           ctx.strokeStyle = "rgba(251,146,60,0.9)";
           ctx.lineWidth = 2;
           ctx.setLineDash([5, 3]);
@@ -3214,6 +3505,25 @@ const Step4 = {
             }
           }
 
+          if (measurement) {
+            if (measurement.crossings) {
+              const [left, right] = measurement.crossings;
+              ctx.strokeStyle = "#22c55e";
+              ctx.lineWidth = 2;
+              ctx.beginPath();
+              ctx.moveTo(xScale(left), yScale(threshAbs));
+              ctx.lineTo(xScale(right), yScale(threshAbs));
+              ctx.stroke();
+            }
+            ctx.fillStyle = "#94a3b8";
+            ctx.font = "10px sans-serif";
+            ctx.fillText(`${label} · passo Z ${spacing} mm · FWHM 50%`, 6, 12);
+            resultLabel.textContent = measurement.width > 0
+              ? `${UI.fmt(measurement.width, 2)} mm`
+              : measurement.reason || "Spessore non misurabile";
+            return;
+          }
+
           // Label + thickness calculation
           const thickness = (nAbove * spacing).toFixed(2);
           ctx.fillStyle = "#94a3b8";
@@ -3241,13 +3551,7 @@ const Step4 = {
             const mean = valid.length > 0 ? (valid.reduce((a, b) => a + b, 0) / valid.length) : 0;
             const totalEl = document.getElementById("live-thickness-total");
             if (totalEl && mean > 0) {
-              const nom = AppState.dicomMeta?.slice_thickness_mm || 0;
-              // Tolleranza adattiva AAPM TG-66
-              const tol = nom <= 5 ? 1.0 : nom <= 10 ? 1.5 : 2.0;
-              const passed = nom > 0 ? (Math.abs(mean - nom) <= tol) : true;
-              totalEl.textContent = `${mean.toFixed(2)} mm ${passed ? '✓' : '✗'}`;
-              totalEl.closest('.summary-row')?.classList.toggle('pass', passed);
-              totalEl.closest('.summary-row')?.classList.toggle('fail', !passed);
+              Step4._showLiveThickness(totalEl, Step4.activeTab, mean);
             }
 
             // Aggiorna AppState.results per persistenza tra step
@@ -3261,6 +3565,7 @@ const Step4 = {
         }
 
         draw();
+        if (measurement) return;
 
         // Drag threshold: mousedown on canvas → track vertical movement
         let dragging = false;
